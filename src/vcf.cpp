@@ -163,9 +163,12 @@ bool VcfFile::next_record() {
   id_ = field(2);
   ref_ = field(3);
   alt_ = field(4);
-  if (!parse_int64(field(1), pos_)) {
+  if (!parse_int64(field(1), pos_) || pos_ < 0) {
+    std::string bad(field(1));
+    // do not label the record with a position that could not be read
+    chrom_ = std::string_view();
     pos_ = 0;
-    fail("invalid position '" + std::string(field(1)) + "'");
+    fail("invalid position '" + bad + "'");
   }
   format_ = (nf >= 9) ? field(8) : std::string_view();
   genotypes_ = (nf >= 10) ? f[9] : nullptr;

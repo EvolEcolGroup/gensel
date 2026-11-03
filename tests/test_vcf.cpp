@@ -186,6 +186,12 @@ TEST(vcf_errors) {
               "empty genotype");
   CHECK_ERROR(decode_one("e10.vcf", h + "1\tx\t.\tA\tC\t.\t.\t.\tGT\t0|0\t0|0\n"),
               "invalid position");
+  CHECK_ERROR(decode_one("e10b.vcf", h + "1\t-5\t.\tA\tC\t.\t.\t.\tGT\t0|0\t0|0\n"),
+              "invalid position '-5'");
+  CHECK_ERROR(
+    decode_one("e10c.vcf",
+               h + "1\t99999999999999999999\t.\tA\tC\t.\t.\t.\tGT\t0|0\t0|0\n"),
+    "invalid position '99999999999999999999'");
   CHECK_ERROR(VcfFile(write_file("e11.vcf", "1\t1\t.\tA\tC\n")), "no #CHROM");
   CHECK_ERROR(VcfFile(tmp_path("does_not_exist.vcf")), "cannot open");
   // an empty trailing field is tolerated
