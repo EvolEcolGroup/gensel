@@ -1,0 +1,3 @@
+[submodule "external/tidygensel"]
+	path = external/tidygensel
+	url = https://github.com/EvolEcolGroup/tidygensel.git
