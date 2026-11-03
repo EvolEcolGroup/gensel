@@ -107,6 +107,7 @@ TEST(reader_frequencies_and_maf_filter) {
 }
 
 TEST(reader_populations) {
+  // tab separated, space separated, and a comment line
   std::string pops = write_file("pops.txt",
                                 "# comment\ns1\tp1\ns2 p2\ns3\tp1\nzz\tp2\n");
   std::string text = vcf_header(S4) +
@@ -150,6 +151,17 @@ TEST(reader_populations) {
   CHECK_ERROR(u.start(), "listed more than once");
   u.opt.pops_file = write_file("pops4.txt", "s1\tp/1\n");
   CHECK_ERROR(u.start(), "invalid population name");
+  u.opt.pops_file = write_file("pops5.txt", "s1\tp1\tx\n");
+  CHECK_ERROR(u.start(), "expected two columns");
+  u.opt.pops_file = write_file("pops6.txt", "");
+  CHECK_ERROR(u.start(), "no samples listed");
+  // a sample name with a space, in a tab separated file
+  Setup w;
+  w.opt = ihs_options(s.opt.vcf);
+  w.opt.pops_file = write_file("pops7.txt", "s 1\tp1\ns2\tp1\n");
+  w.start();
+  CHECK_EQ(w.layout.n_pops_absent, 1u); // "s 1" is not a sample of the VCF
+  CHECK_EQ(w.layout.pops[0].rows.size(), 1u);
 }
 
 TEST(reader_missing_genotypes) {

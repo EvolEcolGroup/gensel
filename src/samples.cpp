@@ -41,12 +41,17 @@ PopsFile read_pops(const std::string& path) {
   const char* line;
   size_t len;
   while (in.next(line, len)) {
-    std::vector<std::string> f = split_ws(std::string_view(line, len));
-    if (f.empty() || f[0][0] == '#') continue;
-    if (f.size() != 2) {
+    std::string_view sv(line, len);
+    // tab separated (so that names may contain spaces), or whitespace
+    // separated if the line has no tab
+    std::vector<std::string> f = (sv.find('\t') != std::string_view::npos)
+                                   ? split_char(sv, '\t')
+                                   : split_ws(sv);
+    if (f.empty() || f[0].empty() || f[0][0] == '#') continue;
+    if (f.size() != 2 || f[1].empty()) {
       throw Error(path + ", line " + std::to_string(in.line_number()) +
-                  ": expected two columns (sample and population), found " +
-                  std::to_string(f.size()));
+                  ": expected two columns (sample and population, separated "
+                  "by a tab), found " + std::to_string(f.size()));
     }
     check_pop_name(f[1], path);
     auto it = pop_index.find(f[1]);
