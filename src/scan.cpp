@@ -326,7 +326,7 @@ void Analysis::run() {
         how = "unphased statistics (unphased genotypes found, first: " +
               reader.unphased_where() + ")";
       }
-      log_.line("  " + how);
+      log_.line("  phasing: " + how);
       progress(stat_name(opt_.stat) + ": " + how);
     }
     std::vector<size_t> before(summary_.size());
