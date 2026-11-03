@@ -1,0 +1,245 @@
+# gensel
+
+`gensel` computes haplotype-based statistics to detect positive selection
+(iHS, nSL, iHH12, XP-EHH and XP-nSL) directly from VCF files, for phased
+haplotypes and for unphased genotypes (multilocus genotypes, as in selscan
+2.0).
+
+The statistics follow the definitions and conventions of
+[selscan](https://github.com/szpiech/selscan) (Szpiech & Hernandez 2014;
+Szpiech 2024; Rahman, Smith & Szpiech 2026), but are computed differently:
+each chromosome is swept once in each direction with a positional
+Burrows-Wheeler transform, so that the cost of a scan is linear in the
+number of haplotypes and loci and does not depend on how far EHH extends
+from each core.
+
+`gensel` is the command line front end of
+[tidygensel](https://github.com/EvolEcolGroup/tidygensel), the R package
+that computes the same statistics on the `gen_tibble` objects of
+[tidypopgen](https://github.com/EvolEcolGroup/tidypopgen). Both use the
+same C++ kernel, which lives in tidygensel (`src/ehh_core.cpp`, free of any
+R dependency) and is included here as a git submodule, so that the two code
+bases cannot drift apart. The regression tests compare `gensel`'s output
+with `tidygensel`'s on the same data, locus by locus.
+
+## Installation
+
+`gensel` needs a C++17 compiler, CMake (3.16 or later), zlib and,
+optionally, OpenMP (for `--threads`).
+
+```sh
+git clone --recurse-submodules https://github.com/EvolEcolGroup/gensel.git
+cd gensel
+cmake -S . -B build
+cmake --build build -j4
+# optional
+ctest --test-dir build
+cmake --install build --prefix ~/.local   # installs bin/gensel
+```
+
+If the repository was cloned without `--recurse-submodules`, run
+`git submodule update --init` first: the kernel is compiled from
+`external/tidygensel/src/ehh_core.cpp`.
+
+Useful options of `cmake -S . -B build`:
+
+| option | meaning |
+|--------|---------|
+| `-DCMAKE_BUILD_TYPE=Release` | the default (`-O2`); `RelWithDebInfo` or `Debug` for debugging |
+| `-DGENSEL_CORE_DIR=<dir>` | use the kernel in another directory (e.g. a working copy of tidygensel) |
+| `-DGENSEL_PLACEHOLDER_CORE=ON` | build without the kernel (scans then fail; only for development) |
+| `-DGENSEL_E2E_TESTS=ON` | also compare with tidygensel through R (see [Tests](#tests)) |
+
+## Usage
+
+```
+gensel <statistic> [options]
+```
+
+with one statistic among `ihs`, `nsl`, `ihh12`, `xpehh` and `xpnsl`, and
+`gensel <statistic> --help` for the options of each.
+
+```sh
+# iHS, with a genetic map, for each population of a sample file
+gensel ihs --vcf chr2.vcf.gz --map chr2.map --pops populations.txt \
+  --out results/chr2
+
+# nSL (no genetic map needed), 4 threads, only one population
+gensel nsl --vcf chr2.vcf.gz --pops populations.txt --pop CEU --threads 4 \
+  --out results/chr2
+
+# XP-EHH of pop1 against pop2, from one VCF and a sample file
+gensel xpehh --vcf chr2.vcf.gz --map chr2.map --pops populations.txt \
+  --pop-a pop1 --pop-b pop2 --out results/chr2
+
+# XP-nSL from two VCF files with the same sites (all samples of each file)
+gensel xpnsl --vcf pop1.vcf.gz --vcf-ref pop2.vcf.gz --out results/chr2
+
+# iHH12 (phased data only), physical distances instead of a genetic map
+gensel ihh12 --vcf chr2.vcf.gz --pmap --out results/chr2
+```
+
+### Input
+
+- `--vcf` reads `.vcf` and `.vcf.gz` (or bgzipped) files with diploid
+  genotypes. Only biallelic SNPs are used; other sites are skipped and
+  counted in the log. The file must be sorted (loci in order within
+  contiguous chromosomes), and sites at duplicated positions are an error
+  unless `--skip-duplicates` is given.
+- The data are **phased** if every genotype uses `|`; a single `/` makes
+  them unphased, and the unphased statistics (selscan 2.0) are computed.
+  `--unphased` computes the unphased statistics on phased data; `ihh12`
+  needs phased data. If the first chromosome is phased and a later one is
+  not, `gensel` stops rather than mixing the two.
+- EHH statistics need **complete data**: a missing genotype at a site that
+  is used is an error naming the site (as in tidygensel and selscan);
+  `--skip-missing-sites` drops such sites instead.
+- `--pops <file>` is a file with two columns, sample and population,
+  separated by a tab or spaces. Single-population statistics are computed
+  for every population in it, or for those given with `--pop` (which can be
+  repeated, or take a comma-separated list), and write one output per
+  population. Without `--pops`, all the samples of the VCF form one
+  population. XP statistics take `--pop-a` and `--pop-b` (or the two
+  populations of the file, if it has exactly two), or two VCF files with
+  the same sites (`--vcf` and `--vcf-ref`).
+- `--map <file>` is a genetic map in selscan's format (chromosome, locus
+  name, genetic position, physical position; one row per site, matched by
+  chromosome and position); `--pmap` uses physical distances instead. nSL
+  and XP-nSL need neither.
+- Memory holds one chromosome at a time, one byte per genotype and per site
+  used (sites whose minor allele frequency is below `--maf` in every
+  population analysed are not stored, unless `--keep-low-freq`), plus the
+  raw scores.
+
+### Output
+
+`--out <prefix>` writes, for each population analysed (single-population
+statistics), a tab-separated file
+`<prefix>[.<population>].<statistic>.tsv` with a header, and a log
+`<prefix>.<statistic>.log` with the parameters, the numbers of sites read,
+skipped, retained and scored, and the loci without a score by reason. The
+columns are those of the corresponding `tidygensel` function:
+
+| statistic | columns |
+|-----------|---------|
+| `ihs` (phased) | chromosome, name, position, freq, ihh1, ihh0, ihs, ihs_std, status |
+| `ihs` (unphased) | chromosome, name, position, freq, ihh2, ihh0, ihh_not2, ihh_not0, lr2, lr0, ihs, ihs_std, status |
+| `nsl` | the same, with `sl` in place of `ihh` and `nsl` in place of `ihs` |
+| `ihh12` | chromosome, name, position, freq, ihh12, ihh12_std, status |
+| `xpehh` | chromosome, name, position, freq_a, freq_b, ihh_a, ihh_b, xpehh, xpehh_std, status |
+| `xpnsl` | the same, with `sl_a`, `sl_b`, xpnsl, xpnsl_std |
+
+`freq` is the frequency of the alternate allele (treated as derived, as
+selscan treats the allele coded 1), the unstandardised score is
+`log10(ihh1 / ihh0)` (see the help pages of `tidygensel` for the unphased
+and cross-population scores), and `*_std` is the standardised score: in 100
+frequency bins (`--bins`) for iHS and nSL, genome-wide for iHH12, XP-EHH
+and XP-nSL, as selscan's `norm`. Bins with fewer than `--min-bin-size`
+scores, or whose scores are all equal, give `NA`. The standardisation uses
+all the loci of the run (all chromosomes of the VCF), so a whole genome
+should be analysed in one run, or the scores standardised afterwards.
+
+Only scored loci are written; `--all-loci` writes every locus, with `NA`
+scores and a `status` column saying why there is none: `not_core` (not a
+core locus), `edge` (the end of the chromosome was reached before EHH
+decayed), `gap` (a gap longer than `--max-gap`), `hets` (unphased data,
+too many heterozygotes) or `zero_ihh` (an integral is zero).
+
+### Parameters
+
+The defaults are selscan's and tidygensel's: `--maf 0.05`, `--cutoff 0.05`,
+`--max-extend 1000000` (bp; 100 loci for nSL and XP-nSL), `--gap-scale
+20000`, `--max-gap 200000`. `--keep-low-freq`, `--trunc-ok` and `--alt`
+have the same meaning as in selscan, and `--threads` sets the number of
+threads. See `gensel <statistic> --help`.
+
+## Relationship with tidygensel and selscan
+
+- **tidygensel** computes the same statistics in R, on `gen_tibble`
+  objects, reading genotypes from tidypopgen's file-backed matrix, and adds
+  EHH decay curves and window-based outlier analyses. `gensel` is for VCF
+  files and for pipelines without R: the kernel, and therefore the results,
+  are the same. The choices where selscan's versions disagree, and the
+  validation against selscan, are documented in tidygensel's `DECISIONS.md`.
+- **selscan** is the reference implementation, and `gensel` reproduces its
+  results (see tidygensel's validation) with the same defaults and filters.
+  The differences are selscan's input formats (`.hap`/`.map`, and its own
+  VCF reader), its per-core algorithm, and the statistics and analyses that
+  `gensel` does not implement (`norm` against neutral simulations, window
+  and gene-based summaries, EHH decay around a locus).
+
+## Tests
+
+`ctest --test-dir build` runs:
+
+- unit tests of the VCF reader (phased, unphased, missing, multiallelic,
+  gzipped, CRLF, malformed records), of the populations, the genetic map,
+  the options, the scores and the standardisation;
+- regression tests: `gensel` on the example data in `tests/data` against
+  the results of `tidygensel` on the same data (made by
+  `tests/data/make_expected.R`), locus by locus.
+
+With `-DGENSEL_E2E_TESTS=ON` (and R with `tidygensel` and `tidypopgen`
+installed), `tests/e2e/compare_tidygensel.R` also runs both programs on
+data written on the fly, for every statistic, phased and unphased, with
+several parameter sets, several chromosomes and populations, and compares
+every locus; `-DGENSEL_E2E_SELSCAN_INPUTS=<inputs.rds>` adds selscan's
+example data (prepared by tidygensel's `data-raw/selscan/prepare_inputs.R`).
+
+## Acknowledgements
+
+The definitions of the statistics, their default parameters, the filters
+and the normalisation follow selscan and its documentation, in particular
+the description of selscan 3 by Rahman, Smith & Szpiech (2026). The VCF
+reader is adapted from the fast VCF parser of
+[tidypopgen](https://github.com/EvolEcolGroup/tidypopgen) (GPL-3). The
+example data in `tests/data` are the example data distributed with selscan
+(GPL-3).
+
+## Citation
+
+If you use `gensel`, please cite selscan, whose definitions and conventions
+it follows:
+
+- Rahman A, Smith TQ, Szpiech ZA (2026) Selection scans and downstream
+  analysis with selscan. Human Population Genetics and Genomics 6(2): 0005.
+  <https://doi.org/10.47248/hpgg2606020005>
+- Szpiech ZA, Hernandez RD (2014) selscan: an efficient multithreaded
+  program to perform EHH-based scans for positive selection. Molecular
+  Biology and Evolution 31: 2824-2827.
+- Szpiech ZA (2024) selscan 2.0: scanning for sweeps in unphased data.
+  Bioinformatics 40: btae006.
+
+## References
+
+- Rahman A, Smith TQ, Szpiech ZA (2026) Selection scans and downstream
+  analysis with selscan. Human Population Genetics and Genomics 6(2): 0005.
+  <https://doi.org/10.47248/hpgg2606020005>
+- Rahman A, Smith TQ, Szpiech ZA (2025) Fast and memory-efficient dynamic
+  programming approach for large-scale EHH-based selection scans. Molecular
+  Biology and Evolution 42(11): msaf275.
+- Szpiech ZA, Hernandez RD (2014) selscan: an efficient multithreaded
+  program to perform EHH-based scans for positive selection. Molecular
+  Biology and Evolution 31: 2824-2827.
+- Szpiech ZA (2024) selscan 2.0: scanning for sweeps in unphased data.
+  Bioinformatics 40: btae006.
+- Voight BF, Kudaravalli S, Wen X, Pritchard JK (2006) A map of recent
+  positive selection in the human genome. PLoS Biology 4: e72.
+- Ferrer-Admetlla A, Liang M, Korneliussen T, Nielsen R (2014) On detecting
+  incomplete soft or hard selective sweeps using haplotype structure.
+  Molecular Biology and Evolution 31: 1275-1291.
+- Sabeti PC, Varilly P, Fry B, et al. (2007) Genome-wide detection and
+  characterization of positive selection in human populations. Nature 449:
+  913-918.
+- Szpiech ZA, Novak TE, Bailey NP, Stevison LS (2021) Application of a novel
+  haplotype-based scan for local adaptation to study high-altitude
+  adaptation in rhesus macaques. Evolution Letters 5: 408-421.
+- Torres R, Szpiech ZA, Hernandez RD (2018) Human demographic history has
+  amplified the effects of background selection across the genome. PLoS
+  Genetics 14: e1007387.
+- Durbin R (2014) Efficient haplotype matching and storage using the
+  positional Burrows-Wheeler transform (PBWT). Bioinformatics 30: 1266-1272.
+
+## Licence
+
+GPL-3 (see `LICENSE.md`), as `tidygensel`, `tidypopgen` and `selscan`.
