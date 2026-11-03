@@ -88,7 +88,8 @@ class Analysis {
 };
 
 void Analysis::open_outputs() {
-  std::vector<std::string> columns = {"chromosome", "name", "position"};
+  // the columns of tidygensel's tibbles, in the same order
+  std::vector<std::string> columns = {"name", "chromosome", "position"};
   for (const std::string& c : freq_columns(opt_.stat)) columns.push_back(c);
   for (const std::string& c : value_columns(opt_.stat, phased_)) {
     columns.push_back(c);
@@ -204,9 +205,9 @@ void Analysis::scan_chromosome(ChromData& cd) {
       sm.status[res_.status]++;
       if (res_.status != LS_OK && !opt_.all_loci) continue;
       row_.clear();
-      row_ += cd.name;
-      row_ += '\t';
       row_ += cd.id(k);
+      row_ += '\t';
+      row_ += cd.name;
       row_ += '\t';
       append_int(row_, cd.pos[k]);
       double f_std;

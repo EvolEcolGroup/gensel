@@ -119,15 +119,16 @@ statistics), a tab-separated file
 `<prefix>[.<population>].<statistic>.tsv` with a header, and a log
 `<prefix>.<statistic>.log` with the parameters, the numbers of sites read,
 skipped, retained and scored, and the loci without a score by reason. The
-columns are those of the corresponding `tidygensel` function:
+columns are those of the corresponding `tidygensel` function, in the same
+order:
 
 | statistic | columns |
 |-----------|---------|
-| `ihs` (phased) | chromosome, name, position, freq, ihh1, ihh0, ihs, ihs_std, status |
-| `ihs` (unphased) | chromosome, name, position, freq, ihh2, ihh0, ihh_not2, ihh_not0, lr2, lr0, ihs, ihs_std, status |
+| `ihs` (phased) | name, chromosome, position, freq, ihh1, ihh0, ihs, ihs_std, status |
+| `ihs` (unphased) | name, chromosome, position, freq, ihh2, ihh0, ihh_not2, ihh_not0, lr2, lr0, ihs, ihs_std, status |
 | `nsl` | the same, with `sl` in place of `ihh` and `nsl` in place of `ihs` |
-| `ihh12` | chromosome, name, position, freq, ihh12, ihh12_std, status |
-| `xpehh` | chromosome, name, position, freq_a, freq_b, ihh_a, ihh_b, xpehh, xpehh_std, status |
+| `ihh12` | name, chromosome, position, freq, ihh12, ihh12_std, status |
+| `xpehh` | name, chromosome, position, freq_a, freq_b, ihh_a, ihh_b, xpehh, xpehh_std, status |
 | `xpnsl` | the same, with `sl_a`, `sl_b`, xpnsl, xpnsl_std |
 
 `freq` is the frequency of the alternate allele (treated as derived, as

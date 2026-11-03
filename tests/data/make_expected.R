@@ -65,9 +65,7 @@ xg <- dplyr::group_by(x, population)
 dir.create("expected", showWarnings = FALSE)
 write_result <- function(tg, file) {
   tg <- as.data.frame(tg)
-  tg$group <- NULL
-  first <- c("chromosome", "name", "position")
-  tg <- tg[, c(first, setdiff(names(tg), c(first, "status")), "status")]
+  tg$group <- NULL # (the columns are in tidygensel's order, as gensel's)
   for (j in seq_along(tg)) {
     if (is.double(tg[[j]])) {
       v <- sprintf("%.15g", tg[[j]])

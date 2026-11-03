@@ -241,12 +241,11 @@ compare_all <- function(file, tg, label) {
       collapse = ", "
     )))
   }
-  if (!identical(sort(cols), sort(setdiff(names(tg), c(
-    "chromosome", "name", "position", "status", "group"
-  ))))) {
+  # the same columns, in the same order (tidygensel's)
+  if (!identical(names(g), setdiff(names(tg), "group"))) {
     msg <- c(msg, paste(
-      "different columns:", paste(cols, collapse = ","), "vs",
-      paste(names(tg), collapse = ",")
+      "different columns:", paste(names(g), collapse = ","), "vs",
+      paste(setdiff(names(tg), "group"), collapse = ",")
     ))
   }
   for (col in intersect(cols, names(tg))) {
