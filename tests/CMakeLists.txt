@@ -15,6 +15,44 @@ add_test(NAME cli_no_statistic COMMAND gensel)
 add_test(NAME cli_bad_option COMMAND gensel ihs --vcf x.vcf --pmap --bad)
 set_tests_properties(cli_no_statistic cli_bad_option PROPERTIES WILL_FAIL TRUE)
 
+# regression tests: gensel on tidygensel's example data (tests/data) against
+# the results of tidygensel (tests/data/expected, made by
+# tests/data/make_expected.R); only with the real core
+add_executable(compare_tsv compare_tsv.cpp)
+target_link_libraries(compare_tsv PRIVATE gensel_lib)
+set(D "${CMAKE_CURRENT_SOURCE_DIR}/data")
+set(W "${CMAKE_CURRENT_BINARY_DIR}/regression")
+file(MAKE_DIRECTORY "${W}")
+function(regression_test name args outputs expected)
+  add_test(NAME ${name}
+           COMMAND "${CMAKE_COMMAND}" -DGENSEL=$<TARGET_FILE:gensel>
+                   -DCOMPARE=$<TARGET_FILE:compare_tsv>
+                   "-DARGS=${args}" "-DOUTPUTS=${outputs}"
+                   "-DEXPECTED=${expected}"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/run_regression.cmake")
+endfunction()
+if(NOT GENSEL_PLACEHOLDER_CORE)
+  set(IN "--vcf|${D}/example.vcf.gz|--pops|${D}/example.pops|--all-loci|--quiet")
+  regression_test(regression_ihs
+    "ihs|${IN}|--map|${D}/example.map.gz|--out|${W}/r"
+    "${W}/r.pop1.ihs.tsv|${W}/r.pop2.ihs.tsv"
+    "${D}/expected/pop1.ihs.tsv.gz|${D}/expected/pop2.ihs.tsv.gz")
+  regression_test(regression_nsl_unphased
+    "nsl|${IN}|--unphased|--threads|2|--out|${W}/r"
+    "${W}/r.pop1.nsl.tsv|${W}/r.pop2.nsl.tsv"
+    "${D}/expected/pop1.nsl_unphased.tsv.gz|${D}/expected/pop2.nsl_unphased.tsv.gz")
+  regression_test(regression_ihh12
+    "ihh12|${IN}|--map|${D}/example.map.gz|--out|${W}/r"
+    "${W}/r.pop1.ihh12.tsv|${W}/r.pop2.ihh12.tsv"
+    "${D}/expected/pop1.ihh12.tsv.gz|${D}/expected/pop2.ihh12.tsv.gz")
+  regression_test(regression_xpehh
+    "xpehh|${IN}|--map|${D}/example.map.gz|--pop-a|pop1|--pop-b|pop2|--out|${W}/r"
+    "${W}/r.xpehh.tsv" "${D}/expected/xpehh.tsv.gz")
+  regression_test(regression_xpnsl_unphased
+    "xpnsl|${IN}|--unphased|--threads|3|--min-chunk|100|--out|${W}/r"
+    "${W}/r.xpnsl.tsv" "${D}/expected/xpnsl_unphased.tsv.gz")
+endif()
+
 # end-to-end comparison with tidygensel (needs R with the tidygensel and
 # tidypopgen packages; set R_LIBS if they are in a private library)
 option(GENSEL_E2E_TESTS "Compare gensel with tidygensel (needs R)" OFF)
