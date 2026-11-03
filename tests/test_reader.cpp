@@ -1,0 +1,413 @@
+// Unit tests of the chromosome reader (filters on sites, allele
+// frequencies, phasing, genetic map), of the populations and of the options.
+#include <cmath>
+#include <memory>
+
+#include "genetic_map.h"
+#include "options.h"
+#include "reader.h"
+#include "samples.h"
+#include "test_helpers.h"
+#include "test_main.h"
+#include "util.h"
+#include "vcf.h"
+
+using namespace gensel;
+using namespace testing;
+
+namespace {
+
+// an analysis set up from options and VCF text
+struct Setup {
+  Options opt;
+  std::unique_ptr<VcfFile> vcf, ref;
+  SampleLayout layout;
+  GeneticMap map;
+  std::unique_ptr<InputReader> reader;
+
+  void start() {
+    vcf.reset(new VcfFile(opt.vcf));
+    if (!opt.vcf_ref.empty()) ref.reset(new VcfFile(opt.vcf_ref));
+    layout = make_layout(opt, vcf->samples(), ref ? &ref->samples() : nullptr);
+    if (!opt.map_file.empty()) map.load(opt.map_file);
+    reader.reset(new InputReader(opt, layout, *vcf, ref.get(),
+                                 opt.map_file.empty() ? nullptr : &map));
+  }
+};
+
+Options ihs_options(const std::string& vcf_path) {
+  Options o;
+  o.stat = Stat::IHS;
+  o.command = "ihs";
+  o.vcf = vcf_path;
+  o.pmap = true;
+  o.maf = 0.2;
+  return o;
+}
+
+// 4 samples (8 haplotypes)
+const std::vector<std::string> S4 = {"s1", "s2", "s3", "s4"};
+
+} // namespace
+
+TEST(reader_frequencies_and_maf_filter) {
+  std::string text = vcf_header(S4) +
+    vcf_row("1", 100, "a", "A", "T", {"0|1", "0|0", "1|1", "0|0"}) + // 3/8
+    vcf_row("1", 200, "b", "A", "T", {"0|0", "0|0", "1|0", "0|0"}) + // 1/8
+    vcf_row("1", 250, "indel", "AT", "A", {"0|1", "0|0", "1|1", "0|0"}) +
+    vcf_row("1", 300, "c", "A", "T", {"1|1", "1|1", "1|1", "0|1"}) + // 7/8
+    vcf_row("2", 50, "d", "A", "T", {"0|1", "1|0", "0|1", "1|0"}) +  // 4/8
+    vcf_row("2", 60, "e", "A", "T,G", {"0|1", "1|0", "0|1", "1|0"});
+  Setup s;
+  s.opt = ihs_options(write_file("freq.vcf", text));
+  s.start();
+  ChromData cd;
+  CHECK(s.reader->next_chromosome(cd));
+  CHECK_EQ(cd.name, std::string("1"));
+  CHECK_EQ(cd.n_sites(), 3u);
+  CHECK_NEAR(cd.freq(0, 0), 3.0 / 8, 1e-15);
+  CHECK_NEAR(cd.freq(1, 0), 1.0 / 8, 1e-15);
+  CHECK_NEAR(cd.freq(2, 0), 7.0 / 8, 1e-15);
+  CHECK(cd.id(2) == "c");
+  // MAF 1/8 <= 0.2: not stored
+  CHECK_EQ(cd.col[0], 0);
+  CHECK_EQ(cd.col[1], -1);
+  CHECK_EQ(cd.col[2], -1);
+  CHECK_EQ(cd.ncol, 1u);
+  CHECK_EQ(cd.nrow, 4u);
+  const unsigned char expect[4] = {G_01, G_00, G_11, G_00};
+  for (int i = 0; i < 4; i++) CHECK_EQ(int(cd.geno.data()[i]), int(expect[i]));
+  CHECK_NEAR(cd.gpos[0], 100, 0); // --pmap
+  CHECK(s.reader->next_chromosome(cd));
+  CHECK_EQ(cd.name, std::string("2"));
+  CHECK_EQ(cd.n_sites(), 1u);
+  CHECK_EQ(cd.pos[0], 50LL);
+  CHECK(!s.reader->next_chromosome(cd));
+  const ReadStats& rs = s.reader->stats();
+  CHECK_EQ(rs.records, 6u);
+  CHECK_EQ(rs.not_snp, 2u);
+  CHECK_EQ(rs.sites, 4u);
+  CHECK_EQ(rs.stored, 2u);
+  CHECK_EQ(rs.chromosomes, 2u);
+  CHECK(!s.reader->unphased_seen());
+  // a minor allele frequency equal to maf is kept (as tidygensel)
+  Setup t;
+  t.opt = ihs_options(write_file("freq.vcf", text));
+  t.opt.maf = 0.125;
+  t.start();
+  CHECK(t.reader->next_chromosome(cd));
+  CHECK_EQ(cd.ncol, 3u);
+  // with --keep-low-freq, every site is stored
+  Setup k;
+  k.opt = ihs_options(write_file("freq.vcf", text));
+  k.opt.keep_low_freq = true;
+  k.start();
+  CHECK(k.reader->next_chromosome(cd));
+  CHECK_EQ(cd.ncol, 3u);
+}
+
+TEST(reader_populations) {
+  std::string pops = write_file("pops.txt",
+                                "# comment\ns1\tp1\ns2 p2\ns3\tp1\nzz\tp2\n");
+  std::string text = vcf_header(S4) +
+    vcf_row("1", 100, "a", "A", "T", {"0|1", "0|0", "1|1", "1|1"}) +
+    vcf_row("1", 200, "b", "A", "T", {"0|0", "1|1", "0|0", "1|1"});
+  Setup s;
+  s.opt = ihs_options(write_file("pops.vcf", text));
+  s.opt.pops_file = pops;
+  s.start();
+  CHECK_EQ(s.layout.pops.size(), 2u);
+  CHECK_EQ(s.layout.pops[0].name, std::string("p1"));
+  CHECK_EQ(s.layout.pops[0].rows.size(), 2u); // s1, s3
+  CHECK_EQ(s.layout.pops[1].rows.size(), 1u); // s2
+  CHECK_EQ(s.layout.n_not_in_pops, 1u);       // s4
+  CHECK_EQ(s.layout.n_pops_absent, 1u);       // zz
+  CHECK_EQ(s.layout.row_of_sample[3], -1);
+  ChromData cd;
+  CHECK(s.reader->next_chromosome(cd));
+  // site a: p1 has 3/4 alternate alleles, p2 0/2; site b: p1 0/4, p2 2/2
+  CHECK_NEAR(cd.freq(0, 0), 0.75, 0);
+  CHECK_NEAR(cd.freq(0, 1), 0.0, 0);
+  CHECK_EQ(int(cd.retained[0]), 1);
+  CHECK_EQ(int(cd.retained[1]), 0);
+  // site b is monomorphic in both populations: not stored
+  CHECK_EQ(cd.col[1], -1);
+  // --pop selects populations
+  Setup t;
+  t.opt = s.opt;
+  t.opt.pops = {"p2"};
+  t.start();
+  CHECK_EQ(t.layout.pops.size(), 1u);
+  CHECK_EQ(t.layout.nrow, 1);
+  t.opt.pops = {"p3"};
+  CHECK_ERROR(t.start(), "population 'p3' is not in");
+  // a population without samples in the VCF
+  Setup u;
+  u.opt = ihs_options(s.opt.vcf);
+  u.opt.pops_file = write_file("pops2.txt", "s1\tp1\nzz\tp9\n");
+  CHECK_ERROR(u.start(), "population 'p9' has no samples");
+  u.opt.pops_file = write_file("pops3.txt", "s1\tp1\ns1\tp2\n");
+  CHECK_ERROR(u.start(), "listed more than once");
+  u.opt.pops_file = write_file("pops4.txt", "s1\tp/1\n");
+  CHECK_ERROR(u.start(), "invalid population name");
+}
+
+TEST(reader_missing_genotypes) {
+  std::string text = vcf_header(S4) +
+    vcf_row("1", 100, "a", "A", "T", {"0|1", "0|0", "1|1", "0|0"}) +
+    vcf_row("1", 200, "rare", "A", "T", {"0|0", "./.", "0|0", "0|0"}) +
+    vcf_row("1", 300, "miss", "A", "T", {"0|1", "1|1", ".|.", "0|0"}) +
+    vcf_row("1", 400, "d", "A", "T", {"0|1", "1|1", "0|0", "0|0"});
+  std::string path = write_file("missing.vcf", text);
+  Setup s;
+  s.opt = ihs_options(path);
+  s.start();
+  ChromData cd;
+  // the low-frequency site with a missing genotype is accepted (not used),
+  // as in tidygensel; the used one is an error naming the site
+  CHECK_ERROR(s.reader->next_chromosome(cd), "site 1:300 (miss) has 1 missing");
+  Setup k;
+  k.opt = ihs_options(path);
+  k.opt.skip_missing_sites = true;
+  k.start();
+  CHECK(k.reader->next_chromosome(cd));
+  CHECK_EQ(cd.n_sites(), 2u);
+  CHECK_EQ(cd.pos[1], 400LL);
+  CHECK_EQ(k.reader->stats().missing, 2u);
+  // XP statistics use every site
+  Setup x;
+  x.opt = ihs_options(path);
+  x.opt.stat = Stat::XPEHH;
+  x.opt.pops_file = write_file("pops_xp.txt", "s1\tA\ns2\tA\ns3\tB\ns4\tB\n");
+  x.start();
+  CHECK_ERROR(x.reader->next_chromosome(cd), "site 1:200 (rare)");
+}
+
+TEST(reader_duplicates_and_order) {
+  std::string text = vcf_header(S4) +
+    vcf_row("1", 100, "a", "A", "T", {"0|1", "0|0", "1|1", "0|0"}) +
+    vcf_row("1", 200, "b1", "A", "T", {"0|1", "0|0", "1|1", "0|0"}) +
+    vcf_row("1", 200, "b2", "A", "C", {"0|1", "0|0", "1|1", "0|0"}) +
+    vcf_row("1", 200, "b3", "AT", "C", {"0|1", "0|0", "1|1", "0|0"}) +
+    vcf_row("1", 200, "b4", "A", "G", {"0|1", "0|0", "1|1", "0|0"}) +
+    vcf_row("1", 300, "c", "A", "T", {"0|1", "0|0", "1|1", "0|0"});
+  std::string path = write_file("dup.vcf", text);
+  Setup s;
+  s.opt = ihs_options(path);
+  s.start();
+  ChromData cd;
+  CHECK_ERROR(s.reader->next_chromosome(cd), "duplicated position");
+  Setup k;
+  k.opt = ihs_options(path);
+  k.opt.skip_duplicates = true;
+  k.start();
+  CHECK(k.reader->next_chromosome(cd));
+  CHECK_EQ(cd.n_sites(), 2u);
+  CHECK_EQ(cd.pos[1], 300LL);
+  CHECK_EQ(k.reader->stats().duplicates, 3u);
+  CHECK_EQ(k.reader->stats().not_snp, 1u);
+  // unsorted positions, and chromosomes that are not contiguous
+  Setup u;
+  u.opt = ihs_options(write_file("unsorted.vcf", vcf_header(S4) +
+    vcf_row("1", 200, "a", "A", "T", {"0|1", "0|0", "1|1", "0|0"}) +
+    vcf_row("1", 100, "b", "A", "T", {"0|1", "0|0", "1|1", "0|0"})));
+  u.start();
+  CHECK_ERROR(u.reader->next_chromosome(cd), "not sorted");
+  Setup c;
+  c.opt = ihs_options(write_file("chroms.vcf", vcf_header(S4) +
+    vcf_row("1", 100, "a", "A", "T", {"0|1", "0|0", "1|1", "0|0"}) +
+    vcf_row("2", 100, "b", "A", "T", {"0|1", "0|0", "1|1", "0|0"}) +
+    vcf_row("1", 300, "c", "A", "T", {"0|1", "0|0", "1|1", "0|0"})));
+  c.start();
+  CHECK(c.reader->next_chromosome(cd));
+  CHECK(c.reader->next_chromosome(cd));
+  CHECK_ERROR(c.reader->next_chromosome(cd), "appears again");
+}
+
+TEST(reader_phasing) {
+  std::string text = vcf_header(S4) +
+    vcf_row("1", 100, "a", "A", "T", {"0|1", "0|0", "1|1", "0|0"}) +
+    vcf_row("2", 100, "b", "A", "T", {"0|1", "0/1", "1|1", "0|0"});
+  std::string path = write_file("phasing.vcf", text);
+  Setup s;
+  s.opt = ihs_options(path);
+  s.start();
+  ChromData cd;
+  CHECK(s.reader->next_chromosome(cd));
+  CHECK(!s.reader->unphased_seen());
+  s.reader->set_phased(true);
+  CHECK_ERROR(s.reader->next_chromosome(cd), "use --unphased");
+  // unphased genotypes on the first chromosome: unphased data
+  Setup u;
+  u.opt = ihs_options(write_file("phasing2.vcf", vcf_header(S4) +
+    vcf_row("1", 100, "a", "A", "T", {"0|1", "0/1", "1|1", "0|0"}) +
+    vcf_row("2", 100, "b", "A", "T", {"1|0", "0|0", "1|1", "0|0"})));
+  u.start();
+  CHECK(u.reader->next_chromosome(cd));
+  CHECK(u.reader->unphased_seen());
+  CHECK(u.reader->unphased_where().find("s2 at 1:100 (a)") != std::string::npos);
+  u.reader->set_phased(false);
+  CHECK(u.reader->next_chromosome(cd));
+  CHECK_EQ(int(cd.geno.data()[0]), int(G_10)); // decoded as dosage 1
+  // iHH12 needs phased data from the start
+  Setup h;
+  h.opt = ihs_options(u.opt.vcf);
+  h.opt.stat = Stat::IHH12;
+  h.start();
+  CHECK_ERROR(h.reader->next_chromosome(cd), "iHH12 needs phased");
+  // --unphased accepts both
+  Setup f;
+  f.opt = ihs_options(path);
+  f.opt.unphased = true;
+  f.start();
+  CHECK(f.reader->next_chromosome(cd));
+  CHECK(f.reader->next_chromosome(cd));
+}
+
+TEST(reader_genetic_map) {
+  std::string text = vcf_header(S4) +
+    vcf_row("1", 100, "a", "A", "T", {"0|1", "0|0", "1|1", "0|0"}) +
+    vcf_row("1", 200, "b", "A", "T", {"0|0", "0|0", "0|0", "0|0"}) +
+    vcf_row("1", 300, "c", "A", "T", {"0|1", "1|0", "1|1", "0|0"});
+  std::string path = write_file("map.vcf", text);
+  Setup s;
+  s.opt = ihs_options(path);
+  s.opt.pmap = false;
+  // site b is not used (monomorphic), so it need not be in the map
+  s.opt.map_file = write_file("map1.map", "1 c 0.3 300\n1 a 0.1 100\n");
+  s.start();
+  ChromData cd;
+  CHECK(s.reader->next_chromosome(cd));
+  CHECK_EQ(cd.ncol, 2u);
+  CHECK_NEAR(cd.gpos[0], 0.1, 0);
+  CHECK_NEAR(cd.gpos[1], 0.3, 0);
+  Setup m;
+  m.opt = s.opt;
+  m.opt.map_file = write_file("map2.map", "1 a 0.1 100\n1 b 0.2 200\n");
+  m.start();
+  CHECK_ERROR(m.reader->next_chromosome(cd), "site 1:300 (c) is not in the genetic map");
+  m.opt.map_file = write_file("map3.map", "1 a 0.1 100\n1 c 0.1 300\n");
+  m.start();
+  CHECK_ERROR(m.reader->next_chromosome(cd), "chromosome 1 has no genetic map");
+  m.opt.map_file = write_file("map4.map", "1 a 0.5 100\n1 c 0.1 300\n");
+  CHECK_ERROR(m.start(), "genetic positions decrease");
+  m.opt.map_file = write_file("map5.map", "1 a 0.5 100\n1 c 0.1\n");
+  CHECK_ERROR(m.start(), "expected 4 columns");
+  m.opt.map_file = write_file("map6.map", "1 a 0.5 100\n1 c x 300\n");
+  CHECK_ERROR(m.start(), "invalid genetic position");
+  m.opt.map_file = write_file("map7.map", "1 a 0.5 100\n1 c 0.6 100\n");
+  CHECK_ERROR(m.start(), "listed more than once");
+}
+
+TEST(reader_two_files) {
+  std::vector<std::string> sa = {"a1", "a2"}, sb = {"b1", "b2", "b3"};
+  std::string va = write_file("xa.vcf", vcf_header(sa) +
+    vcf_row("1", 100, "x", "A", "T", {"0|1", "0|0"}) +
+    vcf_row("1", 150, "y", "A", "T,C", {"0|1", "0|0"}) +
+    vcf_row("1", 200, "z", "A", ".", {"0|0", "0|0"}));
+  std::string vb = write_file("xb.vcf", vcf_header(sb) +
+    vcf_row("1", 100, "x", "A", "T", {"1|1", "0|0", "1|0"}) +
+    vcf_row("1", 150, "y", "A", "T", {"0|1", "0|0", "1|1"}) +
+    vcf_row("1", 200, "z", "A", "G", {"0|0", "1|0", "0|0"}));
+  Setup s;
+  s.opt = ihs_options(va);
+  s.opt.stat = Stat::XPEHH;
+  s.opt.vcf_ref = vb;
+  s.start();
+  CHECK_EQ(s.layout.nrow, 5);
+  CHECK_EQ(s.layout.pops[1].rows[0], 2);
+  ChromData cd;
+  CHECK(s.reader->next_chromosome(cd));
+  CHECK_EQ(cd.n_sites(), 2u); // y is not biallelic in --vcf
+  CHECK_EQ(cd.ncol, 2u);      // XP: every site is stored
+  CHECK_NEAR(cd.freq(0, 0), 0.25, 0);
+  CHECK_NEAR(cd.freq(0, 1), 0.5, 0);
+  CHECK_NEAR(cd.freq(1, 1), 1.0 / 6, 1e-15);
+  const unsigned char expect[5] = {G_01, G_00, G_11, G_00, G_10};
+  for (int i = 0; i < 5; i++) CHECK_EQ(int(cd.geno.data()[i]), int(expect[i]));
+  // different sites, or alleles
+  Setup d;
+  d.opt = s.opt;
+  d.opt.vcf_ref = write_file("xc.vcf", vcf_header(sb) +
+    vcf_row("1", 100, "x", "A", "T", {"1|1", "0|0", "1|0"}) +
+    vcf_row("1", 160, "y", "A", "T", {"0|1", "0|0", "1|1"}));
+  d.start();
+  CHECK_ERROR(d.reader->next_chromosome(cd), "different sites");
+  d.opt.vcf_ref = write_file("xd.vcf", vcf_header(sb) +
+    vcf_row("1", 100, "x", "A", "G", {"1|1", "0|0", "1|0"}));
+  d.start();
+  CHECK_ERROR(d.reader->next_chromosome(cd), "different alleles");
+  d.opt.vcf_ref = write_file("xe.vcf", vcf_header(sb) +
+    vcf_row("1", 100, "x", "A", "T", {"1|1", "0|0", "1|0"}));
+  d.start();
+  CHECK_ERROR(d.reader->next_chromosome(cd), "fewer records");
+}
+
+static bool parse(std::vector<std::string> args, Options& o) {
+  o = Options();
+  std::vector<char*> argv;
+  args.insert(args.begin(), "gensel");
+  for (std::string& a : args) argv.push_back(&a[0]);
+  return parse_options(static_cast<int>(argv.size()), argv.data(), o);
+}
+
+TEST(options) {
+  Options o;
+  CHECK(parse({"ihs", "--vcf", "x.vcf", "--map=m.map", "--maf", "0.1",
+               "--threads", "2", "--pop", "a,b", "--pop", "c", "--pops", "p"},
+              o));
+  CHECK(o.stat == Stat::IHS);
+  CHECK_NEAR(o.maf, 0.1, 0);
+  CHECK_EQ(o.threads, 2);
+  CHECK_EQ(o.pops.size(), 3u);
+  CHECK_NEAR(o.max_extend, 1e6, 0);
+  CHECK_EQ(o.map_file, std::string("m.map"));
+  Options n;
+  CHECK(parse({"nsl", "--vcf", "x.vcf"}, n));
+  CHECK_NEAR(n.max_extend, 100, 0);
+  CHECK_NEAR(n.cutoff, 0, 0);
+  Options e;
+  CHECK_ERROR(parse({"ihs", "--vcf", "x.vcf"}, e), "needs a genetic map");
+  CHECK_ERROR(parse({"nsl", "--vcf", "x.vcf", "--map", "m"}, e),
+              "does not apply to nsl");
+  CHECK_ERROR(parse({"nsl", "--vcf", "x.vcf", "--cutoff", "0.1"}, e),
+              "does not apply");
+  CHECK_ERROR(parse({"xpnsl", "--vcf", "x.vcf"}, e), "needs two populations");
+  CHECK_ERROR(parse({"xpnsl", "--vcf", "x.vcf", "--maf", "0.1"}, e),
+              "does not apply");
+  CHECK_ERROR(parse({"ihh12", "--vcf", "x.vcf", "--pmap", "--unphased"}, e),
+              "does not apply");
+  CHECK_ERROR(parse({"ihs", "--vcf", "x.vcf", "--pmap", "--maf", "0.5"}, e),
+              "--maf");
+  CHECK_ERROR(parse({"ihs", "--vcf", "x.vcf", "--pmap", "--threads", "1.5"}, e),
+              "whole number");
+  CHECK_ERROR(parse({"ihs", "--vcf", "x.vcf", "--pmap", "--foo"}, e),
+              "unknown option");
+  CHECK_ERROR(parse({"ihs", "--vcf", "x.vcf", "--pmap", "--pop", "a"}, e),
+              "--pop needs --pops");
+  CHECK_ERROR(parse({"ihs", "--vcf", "x.vcf", "--pmap", "--map", "m"}, e),
+              "can not be used together");
+  CHECK_ERROR(parse({"ihs", "--vcf", "x.vcf", "--pmap", "--cutoff", "x"}, e),
+              "invalid value");
+  CHECK_ERROR(parse({"xpehh", "--vcf", "x.vcf", "--vcf-ref", "y.vcf",
+                     "--pmap", "--pop-a", "a", "--pop-b", "b"}, e),
+              "need --pops");
+  CHECK_ERROR(parse({"foo"}, e), "unknown statistic");
+}
+
+TEST(layout_xp_with_pops) {
+  std::string path = write_file("xp_layout.vcf", vcf_header(S4) +
+    vcf_row("1", 100, "a", "A", "T", {"0|1", "0|0", "1|1", "0|0"}));
+  Setup s;
+  s.opt = ihs_options(path);
+  s.opt.stat = Stat::XPNSL;
+  s.opt.pops_file = write_file("xp3.txt", "s1\tA\ns2\tB\ns3\tC\n");
+  CHECK_ERROR(s.start(), "set --pop-a and --pop-b");
+  s.opt.pop_a = "C";
+  s.opt.pop_b = "A";
+  s.start();
+  CHECK_EQ(s.layout.pops[0].name, std::string("C"));
+  CHECK_EQ(s.layout.pops[0].rows.size(), 1u);
+  CHECK_EQ(s.layout.row_of_sample[1], -1); // s2 (B) is not analysed
+  CHECK_EQ(s.layout.nrow, 2);
+}
