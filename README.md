@@ -86,11 +86,15 @@ gensel ihh12 --vcf chr2.vcf.gz --pmap --out results/chr2
   counted in the log. The file must be sorted (loci in order within
   contiguous chromosomes), and sites at duplicated positions are an error
   unless `--skip-duplicates` is given.
-- The data are **phased** if every genotype uses `|`; a single `/` makes
-  them unphased, and the unphased statistics (selscan 2.0) are computed.
+- The data are **phased** only if every genotype uses `|`. Any genotype
+  written with `/`, **including homozygous ones such as `0/0` or `1/1`**,
+  means that the data are unphased, and the unphased statistics (selscan
+  2.0) are computed; missing genotypes (`./.`, `.`) do not count. The
+  phasing is decided on the first chromosome: if it is phased and a later
+  chromosome has a `/` genotype, `gensel` stops rather than mixing the two.
   `--unphased` computes the unphased statistics on phased data; `ihh12`
-  needs phased data. If the first chromosome is phased and a later one is
-  not, `gensel` stops rather than mixing the two.
+  needs phased data. To use phased statistics on a phased file whose
+  homozygous genotypes are written with `/`, rewrite them with `|` first.
 - EHH statistics need **complete data**: a missing genotype at a site that
   is used is an error naming the site (as in tidygensel and selscan);
   `--skip-missing-sites` drops such sites instead.

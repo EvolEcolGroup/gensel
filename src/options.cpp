@@ -108,8 +108,15 @@ std::string command_usage(Stat s, const std::string& cmd) {
   if (uses_map) u += " (--map <file> | --pmap)";
   u += " [options]\n\nInput:\n";
   u += "  --vcf <file>          VCF file (.vcf or .vcf.gz) with diploid "
-       "genotypes;\n"
-       "                        phased if all genotypes use '|'\n";
+       "genotypes.\n"
+       "                        The data are phased only if every genotype "
+       "uses '|':\n"
+       "                        any genotype written with '/', even a "
+       "homozygous one\n"
+       "                        (0/0, 1/1), means unphased data (missing "
+       "genotypes are\n"
+       "                        ignored; the phasing is decided on the first "
+       "chromosome)\n";
   if (xp) {
     u += "  --vcf-ref <file>      VCF file of the reference population (pop "
          "B), with\n"
