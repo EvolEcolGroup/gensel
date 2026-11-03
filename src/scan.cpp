@@ -276,7 +276,7 @@ void Analysis::run() {
   GeneticMap map;
   if (opt_.uses_map()) {
     if (opt_.pmap) {
-      log_.line("  distances: physical (--pmap)");
+      log_.line("  distances: physical positions in Mb (--pmap)");
     } else {
       map.load(opt_.map_file);
       log_.line("  genetic map: " + opt_.map_file + " (" +

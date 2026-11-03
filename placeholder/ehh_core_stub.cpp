@@ -13,6 +13,11 @@ int values_per_direction(const ScanParams& p) {
   return p.phased ? 2 : 4;
 }
 
+int validate_tasks(const GenotypeMatrix&, const std::vector<ScanTask>&,
+                   const ScanParams&, std::string*, int*) {
+  return VAL_OK;
+}
+
 int run_scan(const GenotypeMatrix&, std::vector<ScanTask>&, const ScanParams&,
              const ByteCode&, int) {
   throw std::runtime_error(

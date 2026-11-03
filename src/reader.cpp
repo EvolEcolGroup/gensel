@@ -175,7 +175,10 @@ void InputReader::finish_chromosome(ChromData& cd) {
       }
       cd.gpos[c] = g;
     } else {
-      cd.gpos[c] = static_cast<double>(cd.pos[k]);
+      // as selscan's --pmap (and tidygensel's map = "physical"), physical
+      // positions in Mb, so that the integrals are on selscan's scale
+      // (gaps and --max-extend still use bp, from pos)
+      cd.gpos[c] = static_cast<double>(cd.pos[k]) / 1e6;
     }
   }
   if (genetic && cd.ncol > 1) {

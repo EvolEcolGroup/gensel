@@ -104,8 +104,9 @@ gensel ihh12 --vcf chr2.vcf.gz --pmap --out results/chr2
   the same sites (`--vcf` and `--vcf-ref`).
 - `--map <file>` is a genetic map in selscan's format (chromosome, locus
   name, genetic position, physical position; one row per site, matched by
-  chromosome and position); `--pmap` uses physical distances instead. nSL
-  and XP-nSL need neither.
+  chromosome and position); `--pmap` uses physical distances instead
+  (positions in Mb, as selscan: gaps and `--max-extend` are still in bp).
+  nSL and XP-nSL need neither.
 - Memory holds one chromosome at a time, one byte per genotype and per site
   used (sites whose minor allele frequency is below `--maf` in every
   population analysed are not stored, unless `--keep-low-freq`), plus the

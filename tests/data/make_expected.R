@@ -85,6 +85,12 @@ by_pop <- function(tg, stat) {
   }
 }
 by_pop(loci_ihs(xg), "ihs")
+# physical map (selscan --pmap: positions in Mb), with other parameters
+by_pop(
+  loci_ihs(xg, map = "physical", maf = 0.1, trunc_ok = TRUE, alt = TRUE,
+    n_bins = 20),
+  "ihs_pmap"
+)
 by_pop(loci_nsl(xg, phased = FALSE), "nsl_unphased")
 by_pop(loci_ihh12(xg), "ihh12")
 write_result(loci_xpehh(xg, pop_a = "pop1", pop_b = "pop2"), "xpehh.tsv")

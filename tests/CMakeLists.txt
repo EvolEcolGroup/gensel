@@ -34,9 +34,13 @@ endfunction()
 if(NOT GENSEL_PLACEHOLDER_CORE)
   set(IN "--vcf|${D}/example.vcf.gz|--pops|${D}/example.pops|--all-loci|--quiet")
   regression_test(regression_ihs
-    "ihs|${IN}|--map|${D}/example.map.gz|--out|${W}/r"
-    "${W}/r.pop1.ihs.tsv|${W}/r.pop2.ihs.tsv"
+    "ihs|${IN}|--map|${D}/example.map.gz|--out|${W}/ihs"
+    "${W}/ihs.pop1.ihs.tsv|${W}/ihs.pop2.ihs.tsv"
     "${D}/expected/pop1.ihs.tsv.gz|${D}/expected/pop2.ihs.tsv.gz")
+  regression_test(regression_ihs_pmap
+    "ihs|${IN}|--pmap|--maf|0.1|--trunc-ok|--alt|--bins|20|--out|${W}/ihsp"
+    "${W}/ihsp.pop1.ihs.tsv|${W}/ihsp.pop2.ihs.tsv"
+    "${D}/expected/pop1.ihs_pmap.tsv.gz|${D}/expected/pop2.ihs_pmap.tsv.gz")
   regression_test(regression_nsl_unphased
     "nsl|${IN}|--unphased|--threads|2|--out|${W}/r"
     "${W}/r.pop1.nsl.tsv|${W}/r.pop2.nsl.tsv"

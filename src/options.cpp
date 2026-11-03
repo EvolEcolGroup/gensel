@@ -140,8 +140,9 @@ std::string command_usage(Stat s, const std::string& cmd) {
          "                        position, physical position), with a row "
          "for each\n"
          "                        site, matched by chromosome and position\n"
-         "  --pmap                use physical distances instead of a "
-         "genetic map\n";
+         "  --pmap                use physical distances (positions in Mb, "
+         "as selscan)\n"
+         "                        instead of a genetic map\n";
   }
   u += "  --skip-missing-sites  skip sites with missing genotypes (default: "
        "error)\n"

@@ -77,7 +77,7 @@ TEST(reader_frequencies_and_maf_filter) {
   CHECK_EQ(cd.nrow, 4u);
   const unsigned char expect[4] = {G_01, G_00, G_11, G_00};
   for (int i = 0; i < 4; i++) CHECK_EQ(int(cd.geno.data()[i]), int(expect[i]));
-  CHECK_NEAR(cd.gpos[0], 100, 0); // --pmap
+  CHECK_NEAR(cd.gpos[0], 100e-6, 0); // --pmap: physical positions in Mb
   CHECK(s.reader->next_chromosome(cd));
   CHECK_EQ(cd.name, std::string("2"));
   CHECK_EQ(cd.n_sites(), 1u);
