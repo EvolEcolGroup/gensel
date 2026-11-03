@@ -194,6 +194,17 @@ TEST(vcf_errors) {
     "invalid position '99999999999999999999'");
   CHECK_ERROR(VcfFile(write_file("e11.vcf", "1\t1\t.\tA\tC\n")), "no #CHROM");
   CHECK_ERROR(VcfFile(tmp_path("does_not_exist.vcf")), "cannot open");
+  CHECK_ERROR(decode_one("e12.vcf", h + "\t1\t.\tA\tC\t.\t.\t.\tGT\t0|0\t0|1\n"),
+              "empty CHROM");
+  // a trailing tab on the #CHROM line does not add a sample
+  {
+    VcfFile v(write_file("trail.vcf", "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF"
+                         "\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ta\tb\t\n"));
+    CHECK_EQ(v.samples().size(), 2u);
+  }
+  CHECK_ERROR(VcfFile(write_file("e13.vcf", "#CHROM\tPOS\tID\tREF\tALT\tQUAL"
+                                 "\tFILTER\tINFO\tFORMAT\ta\t\tb\n")),
+              "empty sample name");
   // an empty trailing field is tolerated
   decode_one("ok1.vcf", h + "1\t1\t.\tA\tC\t.\t.\t.\tGT\t0|0\t0|1\t\n");
 }

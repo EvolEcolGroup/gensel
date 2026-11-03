@@ -47,8 +47,9 @@ PopsFile read_pops(const std::string& path) {
     std::vector<std::string> f = (sv.find('\t') != std::string_view::npos)
                                    ? split_char(sv, '\t')
                                    : split_ws(sv);
-    if (f.empty() || f[0].empty() || f[0][0] == '#') continue;
-    if (f.size() != 2 || f[1].empty()) {
+    if (f.empty() || (f.size() == 1 && f[0].empty())) continue;
+    if (!f[0].empty() && f[0][0] == '#') continue;
+    if (f.size() != 2 || f[0].empty() || f[1].empty()) {
       throw Error(path + ", line " + std::to_string(in.line_number()) +
                   ": expected two columns (sample and population, separated "
                   "by a tab), found " + std::to_string(f.size()));

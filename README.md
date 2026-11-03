@@ -24,7 +24,7 @@ with `tidygensel`'s on the same data, locus by locus.
 
 ## Installation
 
-`gensel` needs a C++17 compiler, CMake (3.16 or later), zlib and,
+`gensel` needs a C++17 compiler, CMake (3.17 or later), zlib and,
 optionally, OpenMP (for `--threads`).
 
 ```sh

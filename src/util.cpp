@@ -37,8 +37,15 @@ std::vector<std::string> split_char(std::string_view s, char sep) {
 
 bool parse_double(std::string_view s, double& x) {
   if (s.empty()) return false;
-  // strtod needs a NUL-terminated string (and accepts "inf", "nan", hex,
-  // which are refused below)
+  // only decimal numbers: strtod would also accept leading whitespace,
+  // hexadecimal numbers, "inf" and "nan"
+  for (char c : s) {
+    if (!((c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+' ||
+          c == 'e' || c == 'E')) {
+      return false;
+    }
+  }
+  // strtod needs a NUL-terminated string
   std::string tmp(s);
   char* end = nullptr;
   x = std::strtod(tmp.c_str(), &end);

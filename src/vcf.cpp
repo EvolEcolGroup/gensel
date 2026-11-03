@@ -106,7 +106,14 @@ VcfFile::VcfFile(const std::string& path, size_t buffer_size)
         throw Error(path + ": the #CHROM header line has fewer than 8 "
                     "tab-separated fields");
       }
-      for (size_t i = 9; i < f.size(); i++) samples_.push_back(f[i]);
+      // (trailing tabs would give empty sample names)
+      while (f.size() > 9 && f.back().empty()) f.pop_back();
+      for (size_t i = 9; i < f.size(); i++) {
+        if (f[i].empty()) {
+          throw Error(path + ": empty sample name in the #CHROM header line");
+        }
+        samples_.push_back(f[i]);
+      }
       found = true;
       break;
     }
@@ -159,6 +166,9 @@ bool VcfFile::next_record() {
     const char* e = (k + 1 < nf) ? f[k + 1] - 1 : end;
     return std::string_view(b, static_cast<size_t>(e - b));
   };
+  if (field(0).empty()) {
+    fail("a record has an empty CHROM field");
+  }
   chrom_ = field(0);
   id_ = field(2);
   ref_ = field(3);

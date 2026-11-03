@@ -12,8 +12,12 @@ namespace gensel {
 // Writes a tab-separated table of results. The rows are written to a
 // temporary file as they are computed (one chromosome at a time), keeping
 // in memory only the score and frequency of each row; finish() then
-// standardises the scores over all the rows and writes the final file,
-// inserting the standardised score before the last column (status).
+// standardises the scores over all the rows and writes the table, inserting
+// the standardised score before the last column (status), to
+// "<path>.part"; commit() renames it to its final name. Calling commit()
+// only once every output is finished makes the outputs of a run
+// all-or-nothing. Unfinished or uncommitted files are removed by the
+// destructor.
 class ResultWriter {
  public:
   // columns: all the columns of the final file (the standardised score is
@@ -30,19 +34,21 @@ class ResultWriter {
   // standardise (in frequency bins if by_freq, genome-wide otherwise) and
   // write the final file
   void finish(bool by_freq, int n_bins, int min_n);
+  // move the finished table to its final name
+  void commit();
 
   const std::string& path() const { return path_; }
   size_t n_rows() const { return score_.size(); }
   size_t n_standardised() const { return n_std_; }
 
  private:
-  std::string path_, tmp_path_;
+  std::string path_, tmp_path_, part_path_;
   std::string header_;
   FILE* tmp_ = nullptr;
   std::string buf_;
   std::vector<double> score_, freq_;
   size_t n_std_ = 0;
-  bool finished_ = false;
+  bool finished_ = false, committed_ = false;
 };
 
 // Collects the lines of the log, and writes them to a file.

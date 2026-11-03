@@ -2,6 +2,9 @@
 
 #include <cmath>
 #include <cstring>
+#include <memory>
+
+#include <unistd.h>
 
 #include "scores.h"
 #include "util.h"
@@ -11,7 +14,11 @@ namespace gensel {
 
 ResultWriter::ResultWriter(const std::string& path,
                            const std::vector<std::string>& columns)
-    : path_(path), tmp_path_(path + ".tmp") {
+    : path_(path),
+      // unique per process, so that two runs with the same --out do not
+      // write into each other's temporary files
+      tmp_path_(path + "." + std::to_string(getpid()) + ".tmp"),
+      part_path_(path + "." + std::to_string(getpid()) + ".part") {
   for (size_t i = 0; i < columns.size(); i++) {
     if (i > 0) header_ += '\t';
     header_ += columns[i];
@@ -23,8 +30,17 @@ ResultWriter::ResultWriter(const std::string& path,
 
 ResultWriter::~ResultWriter() {
   if (tmp_ != nullptr) std::fclose(tmp_);
-  if (!finished_) std::remove(tmp_path_.c_str());
+  std::remove(tmp_path_.c_str());
+  if (!committed_) std::remove(part_path_.c_str());
 }
+
+namespace {
+struct FileCloser {
+  void operator()(FILE* f) const {
+    if (f != nullptr) std::fclose(f);
+  }
+};
+} // namespace
 
 void ResultWriter::add(const std::string& row, const char* status,
                        double score, double freq) {
@@ -55,16 +71,24 @@ void ResultWriter::finish(bool by_freq, int n_bins, int min_n) {
     standardise_by_freq(score_, by_freq ? &freq_ : nullptr, n_bins, min_n);
   std::vector<double>().swap(freq_);
 
-  FILE* out = std::fopen(path_.c_str(), "wb");
-  if (out == nullptr) throw Error("cannot write to " + path_);
+  std::unique_ptr<FILE, FileCloser> out(std::fopen(part_path_.c_str(), "wb"));
+  if (!out) throw Error("cannot write to " + part_path_);
+  auto flush = [&](std::string& buf) {
+    if (std::fwrite(buf.data(), 1, buf.size(), out.get()) != buf.size()) {
+      throw Error("error writing " + part_path_);
+    }
+    buf.clear();
+  };
   std::string obuf = header_;
+  size_t k = 0;
   {
     LineReader in(tmp_path_);
     const char* line;
     size_t len;
-    size_t k = 0;
     while (in.next(line, len)) {
-      if (k >= std_score.size()) throw Error("internal error: " + tmp_path_);
+      if (k >= std_score.size()) {
+        throw Error("internal error: " + tmp_path_ + " has too many rows");
+      }
       // the status is the last field: insert the standardised score before
       size_t cut = len;
       while (cut > 0 && line[cut - 1] != '\t') cut--;
@@ -77,20 +101,25 @@ void ResultWriter::finish(bool by_freq, int n_bins, int min_n) {
       obuf += '\n';
       if (!std::isnan(std_score[k])) n_std_++;
       k++;
-      if (obuf.size() > (1u << 20)) {
-        if (std::fwrite(obuf.data(), 1, obuf.size(), out) != obuf.size()) {
-          std::fclose(out);
-          throw Error("error writing " + path_);
-        }
-        obuf.clear();
-      }
+      if (obuf.size() > (1u << 20)) flush(obuf);
     }
   }
-  bool ok = std::fwrite(obuf.data(), 1, obuf.size(), out) == obuf.size();
-  ok = (std::fclose(out) == 0) && ok;
-  if (!ok) throw Error("error writing " + path_);
+  if (k != std_score.size()) {
+    throw Error("internal error: " + tmp_path_ + " has too few rows");
+  }
+  flush(obuf);
+  FILE* f = out.release();
+  if (std::fclose(f) != 0) throw Error("error writing " + part_path_);
   std::remove(tmp_path_.c_str());
   finished_ = true;
+}
+
+void ResultWriter::commit() {
+  if (!finished_) throw Error("internal error: " + path_ + " not finished");
+  if (std::rename(part_path_.c_str(), path_.c_str()) != 0) {
+    throw Error("cannot rename " + part_path_ + " to " + path_);
+  }
+  committed_ = true;
 }
 
 void Log::write(const std::string& path) const {

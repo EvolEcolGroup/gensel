@@ -153,6 +153,8 @@ TEST(reader_populations) {
   CHECK_ERROR(u.start(), "invalid population name");
   u.opt.pops_file = write_file("pops5.txt", "s1\tp1\tx\n");
   CHECK_ERROR(u.start(), "expected two columns");
+  u.opt.pops_file = write_file("pops5b.txt", "s1\tp1\n\tp2\n");
+  CHECK_ERROR(u.start(), "expected two columns");
   u.opt.pops_file = write_file("pops6.txt", "");
   CHECK_ERROR(u.start(), "no samples listed");
   // a sample name with a space, in a tab separated file
@@ -401,6 +403,14 @@ TEST(options) {
               "can not be used together");
   CHECK_ERROR(parse({"ihs", "--vcf", "x.vcf", "--pmap", "--cutoff", "x"}, e),
               "invalid value");
+  CHECK_ERROR(parse({"ihs", "--vcf", "x.vcf", "--pmap", "--maf", "0x0.1"}, e),
+              "invalid value");
+  CHECK_ERROR(parse({"ihs", "--vcf", "x.vcf", "--pmap", "--maf", " 0.1"}, e),
+              "invalid value");
+  CHECK_ERROR(parse({"ihs", "--vcf", "x.vcf", "--pmap", "--max-gap", "inf"}, e),
+              "invalid value");
+  CHECK(parse({"ihs", "--vcf", "x.vcf", "--pmap", "--max-extend", "-1e3"}, e));
+  CHECK_NEAR(e.max_extend, -1000, 0);
   CHECK_ERROR(parse({"xpehh", "--vcf", "x.vcf", "--vcf-ref", "y.vcf",
                      "--pmap", "--pop-a", "a", "--pop-b", "b"}, e),
               "need --pops");

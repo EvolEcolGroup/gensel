@@ -120,7 +120,7 @@ void Analysis::scan_chromosome(ChromData& cd) {
   std::vector<std::vector<int>> site_row(n_out);
   std::vector<std::vector<unsigned char>> core(n_out);
   for (size_t o = 0; o < n_out; o++) {
-    ehh::ScanTask t;
+    ehh::ScanTask t{};
     if (xp) {
       for (int g = 0; g < 2; g++) {
         for (int r : L_.pops[g].rows) {
@@ -413,6 +413,8 @@ void Analysis::run() {
     log_.line("    output: " + writers_[o]->path() + " (" +
               std::to_string(writers_[o]->n_rows()) + " rows)");
   }
+  // the outputs get their final names only once all of them are written
+  for (auto& w : writers_) w->commit();
   double secs = std::chrono::duration<double>(
                   std::chrono::steady_clock::now() - t0).count();
   char tbuf[64];
