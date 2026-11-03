@@ -48,6 +48,7 @@ Useful options of `cmake -S . -B build`:
 | `-DCMAKE_BUILD_TYPE=Release` | the default (`-O2`); `RelWithDebInfo` or `Debug` for debugging |
 | `-DGENSEL_CORE_DIR=<dir>` | use the kernel in another directory (e.g. a working copy of tidygensel) |
 | `-DGENSEL_PLACEHOLDER_CORE=ON` | build without the kernel (scans then fail; only for development) |
+| `-DGENSEL_JCC_MITIGATION=OFF` | do not pass `-Wa,-mbranches-within-32B-boundaries` to the assembler (on by default on x86-64 when supported: it avoids slowdowns of the kernel's hot loops on Intel CPUs affected by the JCC erratum) |
 | `-DGENSEL_E2E_TESTS=ON` | also compare with tidygensel through R (see [Tests](#tests)) |
 
 ## Usage

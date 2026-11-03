@@ -90,6 +90,22 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(gensel_lib PRIVATE -Wall -Wextra)
 endif()
 
+# On Intel CPUs affected by the "JCC erratum", the speed of the hot loops of
+# the core depends on where they fall relative to 32-byte boundaries, which
+# changes with unrelated edits; this assembler option removes the
+# sensitivity (see dev/implementation.md, section 3.1, in tidygensel)
+include(CheckCXXCompilerFlag)
+option(GENSEL_JCC_MITIGATION
+  "Keep branches within 32-byte boundaries (x86-64 assemblers)" ON)
+if(GENSEL_JCC_MITIGATION AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+  check_cxx_compiler_flag("-Wa,-mbranches-within-32B-boundaries"
+    GENSEL_HAS_JCC_FLAG)
+  if(GENSEL_HAS_JCC_FLAG)
+    target_compile_options(gensel_lib PRIVATE
+      "-Wa,-mbranches-within-32B-boundaries")
+  endif()
+endif()
+
 add_executable(gensel src/main.cpp)
 target_link_libraries(gensel PRIVATE gensel_lib)
 
