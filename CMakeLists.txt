@@ -15,14 +15,17 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# The EHH core of tidygensel (src/ehh_core.h and src/ehh_core.cpp), from the
-# submodule external/tidygensel. GENSEL_PLACEHOLDER_CORE builds gensel with a
-# copy of the core's interface and a stub whose scans fail at run time, so
-# that the rest can be built and tested without the core.
+# The C++ code shared with tidygensel, from the submodule external/tidygensel:
+# the EHH kernel (src/ehh_core.h and src/ehh_core.cpp) and the results layer
+# around it (src/ehh_results.h and src/ehh_results.cpp: loci, kernel
+# parameters, scores, statuses, standardisation). GENSEL_PLACEHOLDER_CORE
+# builds gensel with a copy of the kernel's interface and a stub whose scans
+# fail at run time, so that the rest can be built and tested without the
+# kernel.
 option(GENSEL_PLACEHOLDER_CORE
        "Build with the placeholder core (no scans; for development)" OFF)
 set(GENSEL_CORE_DIR "${PROJECT_SOURCE_DIR}/external/tidygensel/src" CACHE PATH
-    "Directory with the tidygensel core (ehh_core.h and ehh_core.cpp)")
+    "Directory with the tidygensel core (ehh_core.* and ehh_results.*)")
 option(GENSEL_BUILD_TESTS "Build the unit tests" ON)
 
 find_package(ZLIB REQUIRED)
@@ -37,16 +40,19 @@ if(GENSEL_PLACEHOLDER_CORE)
   set(CORE_SOURCES "${PROJECT_SOURCE_DIR}/placeholder/ehh_core_stub.cpp")
   set(CORE_VERSION "placeholder")
 else()
-  if(NOT EXISTS "${GENSEL_CORE_DIR}/ehh_core.cpp" OR
-     NOT EXISTS "${GENSEL_CORE_DIR}/ehh_core.h")
-    message(FATAL_ERROR
-      "The tidygensel core was not found in ${GENSEL_CORE_DIR}.\n"
-      "Run 'git submodule update --init' (the submodule must be on a "
-      "version of tidygensel with src/ehh_core.cpp), set GENSEL_CORE_DIR, "
-      "or configure with -DGENSEL_PLACEHOLDER_CORE=ON to build without it.")
-  endif()
+  foreach(f ehh_core.h ehh_core.cpp ehh_results.h ehh_results.cpp)
+    if(NOT EXISTS "${GENSEL_CORE_DIR}/${f}")
+      message(FATAL_ERROR
+        "The tidygensel core was not found in ${GENSEL_CORE_DIR} (no ${f}).\n"
+        "Run 'git submodule update --init' (the submodule must be on a "
+        "version of tidygensel with src/ehh_core.cpp and "
+        "src/ehh_results.cpp), set GENSEL_CORE_DIR, or configure with "
+        "-DGENSEL_PLACEHOLDER_CORE=ON to build without it.")
+    endif()
+  endforeach()
   set(CORE_INCLUDE_DIR "${GENSEL_CORE_DIR}")
-  set(CORE_SOURCES "${GENSEL_CORE_DIR}/ehh_core.cpp")
+  set(CORE_SOURCES "${GENSEL_CORE_DIR}/ehh_core.cpp"
+                   "${GENSEL_CORE_DIR}/ehh_results.cpp")
   # the version of the core: the commit of the tidygensel submodule
   set(CORE_VERSION "unknown")
   find_package(Git QUIET)
