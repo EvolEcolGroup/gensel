@@ -8,67 +8,6 @@ namespace gensel {
 
 static const double NA = std::numeric_limits<double>::quiet_NaN();
 
-const char* status_label(int status) {
-  static const char* labels[n_status_labels] = {
-    "not_core", "ok", "edge", "gap", "hets", "zero_ihh"};
-  if (status < 0 || status >= n_status_labels) return "unknown";
-  return labels[status];
-}
-
-// as .combine_status() in tidygensel's R/utils.R
-int combine_status(int down, int up, bool ok_values) {
-  if (down == 0 && up == 0) return LS_NOT_CORE;
-  int reason = (down > 1) ? down : ((up > 1) ? up : 1);
-  if (reason == LS_OK && !ok_values) return LS_ZERO_IHH;
-  return reason;
-}
-
-void not_core_result(Stat stat, bool phased, LocusResult& res) {
-  res.values.assign(ehh::n_value_columns(stat, phased), NA);
-  res.score = NA;
-  res.status = LS_NOT_CORE;
-}
-
-void locus_result(Stat stat, bool phased, const double* down, const double* up,
-                  int st_down, int st_up, LocusResult& res) {
-  bool ok = (st_down == 1 && st_up == 1);
-  res.values.clear();
-  bool ok_values = true;
-  if (stat == Stat::IHH12) {
-    // R/scan_ihh12.R: the sum of the two directions, no zero check
-    double v = ok ? down[0] + up[0] : NA;
-    res.values.push_back(v);
-    res.score = v;
-  } else if (stat == Stat::XPEHH || stat == Stat::XPNSL) {
-    // R/scan_xp.R: values per direction are (pop A, pop B)
-    double a = ok ? down[0] + up[0] : NA;
-    double b = ok ? down[1] + up[1] : NA;
-    bool nonzero = ok && a > 0 && b > 0;
-    res.score = nonzero ? std::log10(a / b) : NA;
-    res.values = {a, b, res.score};
-    ok_values = nonzero || !ok;
-  } else if (phased) {
-    // R/scan_single.R: values per direction are (allele 1, allele 0)
-    double t1 = ok ? down[0] + up[0] : NA;
-    double t0 = ok ? down[1] + up[1] : NA;
-    bool nonzero = ok && t1 > 0 && t0 > 0;
-    res.score = nonzero ? std::log10(t1 / t0) : NA;
-    res.values = {t1, t0, res.score};
-    ok_values = nonzero || !ok;
-  } else {
-    // unphased: hom. alt (2), hom. ref (0), not hom. alt, not hom. ref
-    double t[4];
-    for (int k = 0; k < 4; k++) t[k] = ok ? down[k] + up[k] : NA;
-    bool nonzero = ok && t[0] > 0 && t[1] > 0 && t[2] > 0 && t[3] > 0;
-    double lr2 = nonzero ? std::log10(t[0] / t[2]) : NA;
-    double lr0 = nonzero ? std::log10(t[1] / t[3]) : NA;
-    res.score = nonzero ? ((lr2 > lr0) ? lr2 : -lr0) : NA;
-    res.values = {t[0], t[1], t[2], t[3], lr2, lr0, res.score};
-    ok_values = nonzero || !ok;
-  }
-  res.status = combine_status(st_down, st_up, ok_values);
-}
-
 // as standardise_by_freq() in tidygensel's R/standardise.R
 std::vector<double> standardise_by_freq(const std::vector<double>& score,
                                         const std::vector<double>* freq,

@@ -1,5 +1,6 @@
 #include "scan.h"
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <ctime>
@@ -8,11 +9,11 @@
 #include <memory>
 
 #include "ehh_core.h"
+#include "ehh_results.h"
 #include "genetic_map.h"
 #include "output.h"
 #include "reader.h"
 #include "samples.h"
-#include "scores.h"
 #include "util.h"
 #include "vcf.h"
 
@@ -59,7 +60,7 @@ std::string yes_no(bool x) { return x ? "yes" : "no"; }
 struct OutputSummary {
   size_t used = 0;   // loci used to build haplotypes
   size_t cores = 0;  // core loci
-  size_t status[n_status_labels] = {0, 0, 0, 0, 0, 0};
+  std::array<size_t, ehh::n_locus_status> status{}; // loci by status
 };
 
 class Analysis {
@@ -83,7 +84,7 @@ class Analysis {
   std::vector<std::unique_ptr<ResultWriter>> writers_;
   std::vector<OutputSummary> summary_;
   std::vector<std::string> out_names_; // population of each output
-  LocusResult res_;
+  std::vector<double> values_; // value columns of a locus
   std::string row_;
 };
 
@@ -175,7 +176,8 @@ void Analysis::scan_chromosome(ChromData& cd) {
     }
   }
 
-  // results
+  // results: the value columns and the status of each locus
+  values_.resize(ehh::n_value_columns(opt_.stat, phased_));
   std::vector<double> down(vpd), up(vpd);
   for (size_t o = 0; o < n_out; o++) {
     int ti = task_of_out[o];
@@ -183,6 +185,7 @@ void Analysis::scan_chromosome(ChromData& cd) {
     OutputSummary& sm = summary_[o];
     for (size_t k = 0; k < n_sites; k++) {
       int r = site_row[o][k];
+      int ls;
       if (r >= 0) {
         const double* v = out[ti].data();
         const int* st = status[ti].data();
@@ -190,15 +193,24 @@ void Analysis::scan_chromosome(ChromData& cd) {
           down[j] = v[j * n + r];
           up[j] = v[(vpd + j) * n + r];
         }
-        locus_result(opt_.stat, phased_, down.data(), up.data(), st[r],
-                     st[n + r], res_);
+        ls = ehh::locus_result(opt_.stat, phased_, down.data(), up.data(),
+                               st[r], st[n + r], NA, values_.data());
         sm.used++;
         sm.cores += core[o][k];
       } else {
-        not_core_result(opt_.stat, phased_, res_);
+        // not used in this population: not a core
+        ls = ehh::locus_result(opt_.stat, phased_, nullptr, nullptr,
+                               ehh::ST_NOT_CORE, ehh::ST_NOT_CORE, NA,
+                               values_.data());
       }
-      sm.status[res_.status]++;
-      if (res_.status != LS_OK && !opt_.all_loci) continue;
+      const char* label = ehh::locus_status_label(ls);
+      if (label == nullptr) {
+        // (a kernel status that ehh_results does not know)
+        throw Error("internal error: unknown locus status " +
+                    std::to_string(ls) + " on chromosome " + cd.name);
+      }
+      sm.status[ls]++;
+      if (ls != ehh::LS_OK && !opt_.all_loci) continue;
       row_.clear();
       row_ += cd.id(k);
       row_ += '\t';
@@ -217,11 +229,12 @@ void Analysis::scan_chromosome(ChromData& cd) {
         row_ += '\t';
         append_double(row_, f_std);
       }
-      for (double x : res_.values) {
+      for (double x : values_) {
         row_ += '\t';
         append_double(row_, x);
       }
-      writers_[o]->add(row_, status_label(res_.status), res_.score, f_std);
+      // the score is the last value column
+      writers_[o]->add(row_, label, values_.back(), f_std);
     }
   }
 }
@@ -316,7 +329,7 @@ void Analysis::run() {
     }
     std::vector<size_t> before(summary_.size());
     for (size_t o = 0; o < summary_.size(); o++) {
-      before[o] = summary_[o].status[LS_OK];
+      before[o] = summary_[o].status[ehh::LS_OK];
     }
     scan_chromosome(cd);
     double secs = std::chrono::duration<double>(
@@ -326,7 +339,7 @@ void Analysis::run() {
                       std::to_string(cd.ncol) + " used; scored:";
     for (size_t o = 0; o < summary_.size(); o++) {
       if (!out_names_[o].empty()) msg += " " + out_names_[o];
-      msg += " " + std::to_string(summary_[o].status[LS_OK] - before[o]);
+      msg += " " + std::to_string(summary_[o].status[ehh::LS_OK] - before[o]);
     }
     char tbuf[32];
     std::snprintf(tbuf, sizeof(tbuf), " (%.2f s)", secs);
@@ -388,11 +401,14 @@ void Analysis::run() {
     std::string pop = out_names_[o].empty() ? "" : out_names_[o] + ": ";
     log_.line("  " + pop + "loci used " + std::to_string(sm.used) +
               ", cores " + std::to_string(sm.cores) + ", scored " +
-              std::to_string(sm.status[LS_OK]) + ", standardised " +
+              std::to_string(sm.status[ehh::LS_OK]) + ", standardised " +
               std::to_string(writers_[o]->n_standardised()));
+    // the cores without a score, by status (all the statuses but not_core
+    // and ok, in code order)
     std::string skipped = "    cores without a score:";
-    for (int s = LS_EDGE; s < n_status_labels; s++) {
-      skipped += " " + std::string(status_label(s)) + " " +
+    for (int s = 0; s < ehh::n_locus_status; s++) {
+      if (s == ehh::LS_NOT_CORE || s == ehh::LS_OK) continue;
+      skipped += " " + std::string(ehh::locus_status_label(s)) + " " +
                  std::to_string(sm.status[s]);
     }
     log_.line(skipped);
