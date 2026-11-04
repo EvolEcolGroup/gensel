@@ -8,7 +8,7 @@ target_include_directories(unit_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME unit_tests COMMAND unit_tests
          WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 
-# command-line checks that do not need the core
+# command-line checks
 add_test(NAME cli_version COMMAND gensel --version)
 add_test(NAME cli_help COMMAND gensel ihs --help)
 add_test(NAME cli_no_statistic COMMAND gensel)
@@ -17,7 +17,7 @@ set_tests_properties(cli_no_statistic cli_bad_option PROPERTIES WILL_FAIL TRUE)
 
 # regression tests: gensel on tidygensel's example data (tests/data) against
 # the results of tidygensel (tests/data/expected, made by
-# tests/data/make_expected.R); only with the real core
+# tests/data/make_expected.R)
 add_executable(compare_tsv compare_tsv.cpp)
 target_link_libraries(compare_tsv PRIVATE gensel_lib)
 set(D "${CMAKE_CURRENT_SOURCE_DIR}/data")
@@ -31,31 +31,29 @@ function(regression_test name args outputs expected)
                    "-DEXPECTED=${expected}"
                    -P "${CMAKE_CURRENT_SOURCE_DIR}/run_regression.cmake")
 endfunction()
-if(NOT GENSEL_PLACEHOLDER_CORE)
-  set(IN "--vcf|${D}/example.vcf.gz|--pops|${D}/example.pops|--all-loci|--quiet")
-  regression_test(regression_ihs
-    "ihs|${IN}|--map|${D}/example.map.gz|--out|${W}/ihs"
-    "${W}/ihs.pop1.ihs.tsv|${W}/ihs.pop2.ihs.tsv"
-    "${D}/expected/pop1.ihs.tsv.gz|${D}/expected/pop2.ihs.tsv.gz")
-  regression_test(regression_ihs_pmap
-    "ihs|${IN}|--pmap|--maf|0.1|--trunc-ok|--alt|--bins|20|--out|${W}/ihsp"
-    "${W}/ihsp.pop1.ihs.tsv|${W}/ihsp.pop2.ihs.tsv"
-    "${D}/expected/pop1.ihs_pmap.tsv.gz|${D}/expected/pop2.ihs_pmap.tsv.gz")
-  regression_test(regression_nsl_unphased
-    "nsl|${IN}|--unphased|--threads|2|--out|${W}/r"
-    "${W}/r.pop1.nsl.tsv|${W}/r.pop2.nsl.tsv"
-    "${D}/expected/pop1.nsl_unphased.tsv.gz|${D}/expected/pop2.nsl_unphased.tsv.gz")
-  regression_test(regression_ihh12
-    "ihh12|${IN}|--map|${D}/example.map.gz|--out|${W}/r"
-    "${W}/r.pop1.ihh12.tsv|${W}/r.pop2.ihh12.tsv"
-    "${D}/expected/pop1.ihh12.tsv.gz|${D}/expected/pop2.ihh12.tsv.gz")
-  regression_test(regression_xpehh
-    "xpehh|${IN}|--map|${D}/example.map.gz|--pop-a|pop1|--pop-b|pop2|--out|${W}/r"
-    "${W}/r.xpehh.tsv" "${D}/expected/xpehh.tsv.gz")
-  regression_test(regression_xpnsl_unphased
-    "xpnsl|${IN}|--unphased|--threads|3|--min-chunk|100|--out|${W}/r"
-    "${W}/r.xpnsl.tsv" "${D}/expected/xpnsl_unphased.tsv.gz")
-endif()
+set(IN "--vcf|${D}/example.vcf.gz|--pops|${D}/example.pops|--all-loci|--quiet")
+regression_test(regression_ihs
+  "ihs|${IN}|--map|${D}/example.map.gz|--out|${W}/ihs"
+  "${W}/ihs.pop1.ihs.tsv|${W}/ihs.pop2.ihs.tsv"
+  "${D}/expected/pop1.ihs.tsv.gz|${D}/expected/pop2.ihs.tsv.gz")
+regression_test(regression_ihs_pmap
+  "ihs|${IN}|--pmap|--maf|0.1|--trunc-ok|--alt|--bins|20|--out|${W}/ihsp"
+  "${W}/ihsp.pop1.ihs.tsv|${W}/ihsp.pop2.ihs.tsv"
+  "${D}/expected/pop1.ihs_pmap.tsv.gz|${D}/expected/pop2.ihs_pmap.tsv.gz")
+regression_test(regression_nsl_unphased
+  "nsl|${IN}|--unphased|--threads|2|--out|${W}/r"
+  "${W}/r.pop1.nsl.tsv|${W}/r.pop2.nsl.tsv"
+  "${D}/expected/pop1.nsl_unphased.tsv.gz|${D}/expected/pop2.nsl_unphased.tsv.gz")
+regression_test(regression_ihh12
+  "ihh12|${IN}|--map|${D}/example.map.gz|--out|${W}/r"
+  "${W}/r.pop1.ihh12.tsv|${W}/r.pop2.ihh12.tsv"
+  "${D}/expected/pop1.ihh12.tsv.gz|${D}/expected/pop2.ihh12.tsv.gz")
+regression_test(regression_xpehh
+  "xpehh|${IN}|--map|${D}/example.map.gz|--pop-a|pop1|--pop-b|pop2|--out|${W}/r"
+  "${W}/r.xpehh.tsv" "${D}/expected/xpehh.tsv.gz")
+regression_test(regression_xpnsl_unphased
+  "xpnsl|${IN}|--unphased|--threads|3|--min-chunk|100|--out|${W}/r"
+  "${W}/r.xpnsl.tsv" "${D}/expected/xpnsl_unphased.tsv.gz")
 
 # end-to-end comparison with tidygensel (needs R with the tidygensel and
 # tidypopgen packages; set R_LIBS if they are in a private library)
