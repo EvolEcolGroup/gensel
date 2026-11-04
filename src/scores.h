@@ -37,13 +37,6 @@ struct LocusResult {
   int status;
 };
 
-// Names of the output columns of a statistic. The columns are: name,
-// chromosome, position, the frequency column(s), value_columns(), the
-// standardised score, status.
-std::vector<std::string> freq_columns(Stat stat);
-std::vector<std::string> value_columns(Stat stat, bool phased);
-std::string std_column(Stat stat);
-
 // Compute the result of a locus from the values of the core in each
 // direction (down[k], up[k], k < values per direction) and the kernel status
 // of each direction.

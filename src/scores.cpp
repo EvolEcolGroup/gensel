@@ -23,42 +23,8 @@ int combine_status(int down, int up, bool ok_values) {
   return reason;
 }
 
-std::vector<std::string> freq_columns(Stat stat) {
-  if (stat == Stat::XPEHH || stat == Stat::XPNSL) return {"freq_a", "freq_b"};
-  return {"freq"};
-}
-
-static const char* score_name(Stat stat) {
-  switch (stat) {
-  case Stat::IHS: return "ihs";
-  case Stat::NSL: return "nsl";
-  case Stat::IHH12: return "ihh12";
-  case Stat::XPEHH: return "xpehh";
-  case Stat::XPNSL: return "xpnsl";
-  }
-  return "";
-}
-
-std::vector<std::string> value_columns(Stat stat, bool phased) {
-  std::string s = score_name(stat);
-  switch (stat) {
-  case Stat::IHS:
-  case Stat::NSL: {
-    std::string p = (stat == Stat::IHS) ? "ihh" : "sl";
-    if (phased) return {p + "1", p + "0", s};
-    return {p + "2", p + "0", p + "_not2", p + "_not0", "lr2", "lr0", s};
-  }
-  case Stat::XPEHH: return {"ihh_a", "ihh_b", s};
-  case Stat::XPNSL: return {"sl_a", "sl_b", s};
-  case Stat::IHH12: return {s};
-  }
-  return {};
-}
-
-std::string std_column(Stat stat) { return std::string(score_name(stat)) + "_std"; }
-
 void not_core_result(Stat stat, bool phased, LocusResult& res) {
-  res.values.assign(value_columns(stat, phased).size(), NA);
+  res.values.assign(ehh::n_value_columns(stat, phased), NA);
   res.score = NA;
   res.status = LS_NOT_CORE;
 }

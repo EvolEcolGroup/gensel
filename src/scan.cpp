@@ -90,11 +90,13 @@ class Analysis {
 void Analysis::open_outputs() {
   // the columns of tidygensel's tibbles, in the same order
   std::vector<std::string> columns = {"name", "chromosome", "position"};
-  for (const std::string& c : freq_columns(opt_.stat)) columns.push_back(c);
-  for (const std::string& c : value_columns(opt_.stat, phased_)) {
+  for (const std::string& c : ehh::freq_columns(opt_.stat)) {
     columns.push_back(c);
   }
-  columns.push_back(std_column(opt_.stat));
+  for (const std::string& c : ehh::value_columns(opt_.stat, phased_)) {
+    columns.push_back(c);
+  }
+  columns.push_back(ehh::std_column(opt_.stat));
   columns.push_back("status");
   size_t n_out = opt_.is_xp() ? 1 : L_.pops.size();
   for (size_t o = 0; o < n_out; o++) {
@@ -135,17 +137,10 @@ void Analysis::scan_chromosome(ChromData& cd) {
     site_row[o].assign(n_sites, -1);
     core[o].assign(n_sites, 0);
     for (size_t k = 0; k < n_sites; k++) {
-      bool is_core;
-      if (xp) {
-        // all loci are used; cores segregate in the pooled sample
-        double alt = cd.n_alt[k * G] + cd.n_alt[k * G + 1];
-        double valid = cd.n_valid[k * G] + cd.n_valid[k * G + 1];
-        is_core = alt > 0 && alt < valid;
-      } else {
-        if (!cd.retained[k * G + o]) continue;
-        double m = cd.maf(k, static_cast<int>(o));
-        is_core = m > 0 && m >= opt_.maf;
-      }
+      // the role of the locus, from the reader (XP: that of the pair)
+      const size_t i = k * G + (xp ? 0 : o);
+      if (!cd.retained[i]) continue;
+      const bool is_core = cd.core[i] != 0;
       int c = cd.col[k];
       site_row[o][k] = static_cast<int>(t.cols.size());
       core[o][k] = is_core ? 1 : 0;
@@ -288,17 +283,6 @@ void Analysis::run() {
               ")");
   }
 
-  params_.stat = opt_.kernel_stat();
-  params_.cutoff = opt_.cutoff;
-  params_.max_extend = opt_.max_extend;
-  params_.gap_scale = opt_.gap_scale;
-  params_.max_gap = opt_.max_gap;
-  params_.trunc_ok = opt_.trunc_ok;
-  params_.alt = opt_.alt;
-  params_.maf = opt_.is_xp() ? 0.0 : opt_.maf;
-  params_.xp = opt_.is_xp();
-  params_.min_chunk = opt_.min_chunk;
-
   InputReader reader(opt_, L_, vcf, ref.get(), opt_.pmap ? nullptr : &map);
   ChromData cd;
   bool first = true;
@@ -314,7 +298,7 @@ void Analysis::run() {
         phased_ = !reader.unphased_seen();
       }
       reader.set_phased(phased_);
-      params_.phased = phased_;
+      params_ = ehh::scan_params(opt_.stat, phased_, opt_.scan_options());
       open_outputs();
       first = false;
       std::string how;
@@ -362,8 +346,9 @@ void Analysis::run() {
   if (opt_.stat != Stat::NSL) {
     log_.line("  cutoff: " + format_double(opt_.cutoff));
   }
+  // (in loci for the statistics without distances, nSL and XP-nSL)
   log_.line("  max-extend: " + format_double(opt_.max_extend) +
-            ((opt_.kernel_stat() == 1) ? " loci" : " bp"));
+            (opt_.uses_map() ? " bp" : " loci"));
   log_.line("  gap-scale: " + format_double(opt_.gap_scale));
   log_.line("  max-gap: " + format_double(opt_.max_gap));
   log_.line("  trunc-ok: " + yes_no(opt_.trunc_ok));

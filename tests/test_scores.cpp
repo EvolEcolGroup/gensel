@@ -71,9 +71,9 @@ TEST(locus_result_xp_ihh12) {
   locus_result(Stat::IHH12, true, d1, u1, 1, 1, r);
   CHECK_EQ(r.status, LS_OK); // no zero check for iHH12
   CHECK_NEAR(r.score, 0, 0);
-  CHECK_EQ(value_columns(Stat::IHH12, true).size(), 1u);
-  CHECK_EQ(value_columns(Stat::NSL, false)[2], std::string("sl_not2"));
-  CHECK_EQ(std_column(Stat::XPNSL), std::string("xpnsl_std"));
+  CHECK_EQ(ehh::value_columns(Stat::IHH12, true).size(), 1u);
+  CHECK_EQ(ehh::value_columns(Stat::NSL, false)[2], std::string("sl_not2"));
+  CHECK_EQ(ehh::std_column(Stat::XPNSL), std::string("xpnsl_std"));
 }
 
 // reference values from tidygensel's standardise_by_freq() (R)

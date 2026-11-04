@@ -14,6 +14,7 @@ void ChromData::clear() {
   n_alt.clear();
   n_valid.clear();
   retained.clear();
+  core.clear();
   col.clear();
   geno.clear();
   ncol = 0;
@@ -121,16 +122,14 @@ void InputReader::commit(ChromData& cd) {
   }
   bool stored = false;
   for (int g = 0; g < G; g++) {
-    bool ret;
-    if (opt_.is_xp() || opt_.keep_low_freq) {
-      // XP statistics use all loci (as selscan and tidygensel)
-      ret = true;
-    } else {
-      // as tidygensel (and selscan v3), loci with MAF below maf are not used
-      double m = ChromData::minor_allele_freq(counts_.n_alt[g],
-                                              counts_.n_valid[g]);
-      ret = m >= opt_.maf; // false if m is NaN
-    }
+    // tidygensel's rules: whether the site is used to build the haplotypes
+    // of population g, and whether it is a core (XP statistics: one role
+    // for the two populations, from the counts of both)
+    const int first = opt_.is_xp() ? 0 : g;
+    const ehh::LocusRole role =
+      ehh::locus_role(opt_.stat, &counts_.n_alt[first],
+                      &counts_.n_valid[first], opt_.maf, opt_.keep_low_freq);
+    const bool ret = role.retained;
     if (ret && counts_.n_missing[g] > 0) {
       std::string pop = L_.pops[g].name;
       throw Error(
@@ -142,6 +141,7 @@ void InputReader::commit(ChromData& cd) {
         "them");
     }
     cd.retained.push_back(ret ? 1 : 0);
+    cd.core.push_back(role.core ? 1 : 0);
     cd.n_alt.push_back(counts_.n_alt[g]);
     cd.n_valid.push_back(counts_.n_valid[g]);
     stored |= ret;
