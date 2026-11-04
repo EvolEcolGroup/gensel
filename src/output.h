@@ -31,8 +31,8 @@ class ResultWriter {
   // (without a trailing tab), then the status label
   void add(const std::string& row, const char* status, double score,
            double freq);
-  // standardise (in frequency bins if by_freq, genome-wide otherwise) and
-  // write the final file
+  // standardise (ehh::standardise_by_freq(): in frequency bins if by_freq,
+  // genome-wide otherwise) and write the final file
   void finish(bool by_freq, int n_bins, int min_n);
   // move the finished table to its final name
   void commit();

@@ -8,7 +8,6 @@
 
 #include "ehh_results.h"
 #include "options.h"
-#include "scores.h"
 #include "test_main.h"
 
 using namespace gensel;
@@ -185,21 +184,33 @@ TEST(standardise_by_freq_matches_R) {
     -1.3584184406156719, 0.56723469235920088, 1.3036693141704017,
     -0.3418324595086748, -0.184316941381961, 0.43351536144181158,
     0.21126036607017856, -1.3363787280888086, -0.24539172768561382};
-  std::vector<double> r1 = standardise_by_freq(score, &freq, 4, 5);
-  std::vector<double> r2 = standardise_by_freq(score, nullptr, 1, 20);
+  std::vector<double> r1 = ehh::standardise_by_freq(score, &freq, 4, 5, NA);
+  std::vector<double> r2 = ehh::standardise_by_freq(score, nullptr, 1, 20, NA);
   for (int i = 0; i < n; i++) {
     CHECK_EQ(std::isnan(r1[i]), std::isnan(s1[i]));
     if (!std::isnan(s1[i])) CHECK_NEAR(r1[i], s1[i], 1e-12);
     CHECK_EQ(std::isnan(r2[i]), std::isnan(s2[i]));
     if (!std::isnan(s2[i])) CHECK_NEAR(r2[i], s2[i], 1e-12);
   }
+  // the form that gensel's outputs use (ResultWriter::finish()): the same
+  // values, and the number of loci standardised (for the log)
+  std::vector<double> out(n);
+  size_t n_std = ehh::standardise_by_freq(score.data(), freq.data(), n, 4, 5,
+                                          NA, out.data());
+  size_t n_expected = 0;
+  for (int i = 0; i < n; i++) {
+    n_expected += std::isnan(s1[i]) ? 0 : 1;
+    CHECK_EQ(std::isnan(out[i]), std::isnan(r1[i]));
+    if (!std::isnan(r1[i])) CHECK_EQ(out[i], r1[i]);
+  }
+  CHECK_EQ(n_std, n_expected);
   // a bin with equal scores, and too few scores
   std::vector<double> sc = {1.5, 1.5, 1.5, 1.5, 1.5, 1, 2, 3, 4, 5};
   std::vector<double> fr = {0.1, 0.1, 0.1, 0.1, 0.1, 0.6, 0.6, 0.6, 0.6, 0.6};
-  std::vector<double> r3 = standardise_by_freq(sc, &fr, 2, 5);
+  std::vector<double> r3 = ehh::standardise_by_freq(sc, &fr, 2, 5, NA);
   for (int i = 0; i < 5; i++) CHECK(std::isnan(r3[i]));
   CHECK_NEAR(r3[5], -1.2649110640673518, 1e-12);
   CHECK_NEAR(r3[7], 0, 1e-15);
-  std::vector<double> r4 = standardise_by_freq(sc, &fr, 2, 6);
+  std::vector<double> r4 = ehh::standardise_by_freq(sc, &fr, 2, 6, NA);
   for (int i = 0; i < 10; i++) CHECK(std::isnan(r4[i]));
 }

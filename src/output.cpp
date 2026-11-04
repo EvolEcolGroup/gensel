@@ -2,11 +2,12 @@
 
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <memory>
 
 #include <unistd.h>
 
-#include "scores.h"
+#include "ehh_results.h"
 #include "util.h"
 #include "vcf.h"
 
@@ -67,8 +68,10 @@ void ResultWriter::finish(bool by_freq, int n_bins, int min_n) {
   bool bad = std::fclose(tmp_) != 0;
   tmp_ = nullptr;
   if (bad) throw Error("error writing " + tmp_path_);
-  std::vector<double> std_score =
-    standardise_by_freq(score_, by_freq ? &freq_ : nullptr, n_bins, min_n);
+  std::vector<double> std_score(score_.size());
+  n_std_ = ehh::standardise_by_freq(
+    score_.data(), by_freq ? freq_.data() : nullptr, score_.size(), n_bins,
+    min_n, std::numeric_limits<double>::quiet_NaN(), std_score.data());
   std::vector<double>().swap(freq_);
 
   std::unique_ptr<FILE, FileCloser> out(std::fopen(part_path_.c_str(), "wb"));
@@ -99,7 +102,6 @@ void ResultWriter::finish(bool by_freq, int n_bins, int min_n) {
       append_double(obuf, std_score[k]);
       obuf.append(line + cut, len - cut);
       obuf += '\n';
-      if (!std::isnan(std_score[k])) n_std_++;
       k++;
       if (obuf.size() > (1u << 20)) flush(obuf);
     }

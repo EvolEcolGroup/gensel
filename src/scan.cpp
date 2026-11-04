@@ -366,7 +366,7 @@ void Analysis::run() {
   log_.line("  max-gap: " + format_double(opt_.max_gap));
   log_.line("  trunc-ok: " + yes_no(opt_.trunc_ok));
   if (opt_.stat != Stat::IHH12) log_.line("  alt: " + yes_no(opt_.alt));
-  if (opt_.stat == Stat::IHS || opt_.stat == Stat::NSL) {
+  if (ehh::standardised_in_bins(opt_.stat)) {
     log_.line("  bins: " + std::to_string(opt_.bins));
   } else {
     log_.line("  standardisation: genome-wide");
@@ -394,7 +394,7 @@ void Analysis::run() {
   // standardise and write the outputs
   log_.line("");
   log_.line("results:");
-  bool by_freq = (opt_.stat == Stat::IHS || opt_.stat == Stat::NSL);
+  const bool by_freq = ehh::standardised_in_bins(opt_.stat);
   for (size_t o = 0; o < writers_.size(); o++) {
     writers_[o]->finish(by_freq, opt_.bins, opt_.min_bin_size);
     const OutputSummary& sm = summary_[o];

@@ -66,7 +66,6 @@ add_library(gensel_lib STATIC
   src/reader.cpp
   src/samples.cpp
   src/scan.cpp
-  src/scores.cpp
   src/util.cpp
   src/vcf.cpp
   ${CORE_SOURCES})
