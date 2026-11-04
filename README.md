@@ -16,18 +16,19 @@ from each core.
 `gensel` is the command line front end of
 [tidygensel](https://github.com/EvolEcolGroup/tidygensel), the R package
 that computes the same statistics on the `gen_tibble` objects of
-[tidypopgen](https://github.com/EvolEcolGroup/tidypopgen). Both use the
-same C++ kernel, which lives in tidygensel (`src/ehh_core.cpp`, free of any
-R dependency) and is included here as a git submodule, so that the sweeps
-and the integrals of EHH are the same code. What surrounds the kernel is
-written separately in each program, in R in tidygensel and in
-`src/scores.cpp` and `src/scan.cpp` here: the choice of retained and core
-loci, the per-statistic parameters, the formulas of the scores, how the
-statuses of the two directions are combined, and the standardisation (see
-tidygensel's `dev/implementation.md`, section 3). The regression tests
+[tidypopgen](https://github.com/EvolEcolGroup/tidypopgen). Both compile
+the same C++ code, which lives in tidygensel (free of any R dependency) and
+is included here as a git submodule: the kernel (`src/ehh_core.cpp`: the
+sweeps and the integrals of EHH) and the results layer around it
+(`src/ehh_results.cpp`: the choice of retained and core loci, the
+parameters of each statistic, the formulas of the scores, how the statuses
+of the two directions are combined, and the standardisation; see
+tidygensel's `dev/implementation.md`, section 3). What each program writes
+on its own is its interface: here, the reading of VCF files, the options
+and their defaults, the output files and the log. The regression tests
 compare `gensel`'s output with `tidygensel`'s on the same data, locus by
-locus, so that a change to either side that makes them disagree fails
-them.
+locus: they check what is not shared, and that the submodule is at the
+version of tidygensel that made the expected results.
 
 ## Installation
 
@@ -45,15 +46,15 @@ cmake --install build --prefix ~/.local   # installs bin/gensel
 ```
 
 If the repository was cloned without `--recurse-submodules`, run
-`git submodule update --init` first: the kernel is compiled from
-`external/tidygensel/src/ehh_core.cpp`.
+`git submodule update --init` first: the kernel and the results layer are
+compiled from `external/tidygensel/src/ehh_core.cpp` and `ehh_results.cpp`.
 
 Useful options of `cmake -S . -B build`:
 
 | option | meaning |
 |--------|---------|
 | `-DCMAKE_BUILD_TYPE=Release` | the default (`-O2`); `RelWithDebInfo` or `Debug` for debugging |
-| `-DGENSEL_CORE_DIR=<dir>` | use the kernel in another directory (e.g. a working copy of tidygensel) |
+| `-DGENSEL_CORE_DIR=<dir>` | use the shared code (`ehh_core.*` and `ehh_results.*`) of another directory (e.g. the `src` of a working copy of tidygensel) |
 | `-DGENSEL_JCC_MITIGATION=OFF` | do not pass `-Wa,-mbranches-within-32B-boundaries` to the assembler (on by default on x86-64 when supported: it avoids slowdowns of the kernel's hot loops on Intel CPUs affected by the JCC erratum) |
 | `-DGENSEL_E2E_TESTS=ON` | also compare with tidygensel through R (see [Tests](#tests)) |
 
@@ -171,9 +172,11 @@ threads. See `gensel <statistic> --help`.
 - **tidygensel** computes the same statistics in R, on `gen_tibble`
   objects, reading genotypes from tidypopgen's file-backed matrix, and adds
   EHH decay curves and window-based outlier analyses. `gensel` is for VCF
-  files and for pipelines without R: the kernel, and therefore the results,
-  are the same. The choices where selscan's versions disagree, and the
-  validation against selscan, are documented in tidygensel's `DECISIONS.md`.
+  files and for pipelines without R: the kernel and the computation of the
+  scores, statuses and standardised scores are the same code, and the
+  results are the same (see [Tests](#tests)). The choices where selscan's
+  versions disagree, and the validation against selscan, are documented in
+  tidygensel's `DECISIONS.md`.
 - **selscan** is the reference implementation, and `gensel` reproduces its
   results (see tidygensel's validation) with the same defaults and filters.
   The differences are selscan's input formats (`.hap`/`.map`, and its own
@@ -186,8 +189,10 @@ threads. See `gensel <statistic> --help`.
 `ctest --test-dir build` runs:
 
 - unit tests of the VCF reader (phased, unphased, missing, multiallelic,
-  gzipped, CRLF, malformed records), of the populations, the genetic map,
-  the options, the scores and the standardisation;
+  gzipped, CRLF, malformed records), of the populations, the genetic map
+  and the options, of the used and core loci and the kernel's parameters,
+  and of the scores, statuses and standardisation that gensel takes from
+  the shared code;
 - regression tests: `gensel` on the example data in `tests/data` against
   the results of `tidygensel` on the same data (made by
   `tests/data/make_expected.R`), locus by locus.
