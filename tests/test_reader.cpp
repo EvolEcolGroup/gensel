@@ -74,6 +74,10 @@ TEST(reader_frequencies_and_maf_filter) {
   CHECK_EQ(cd.col[1], -1);
   CHECK_EQ(cd.col[2], -1);
   CHECK_EQ(cd.ncol, 1u);
+  CHECK_EQ(int(cd.retained[0]), 1);
+  CHECK_EQ(int(cd.core[0]), 1);
+  CHECK_EQ(int(cd.retained[1]), 0);
+  CHECK_EQ(int(cd.core[1]), 0);
   CHECK_EQ(cd.nrow, 4u);
   const unsigned char expect[4] = {G_01, G_00, G_11, G_00};
   for (int i = 0; i < 4; i++) CHECK_EQ(int(cd.geno.data()[i]), int(expect[i]));
@@ -97,13 +101,19 @@ TEST(reader_frequencies_and_maf_filter) {
   t.start();
   CHECK(t.reader->next_chromosome(cd));
   CHECK_EQ(cd.ncol, 3u);
-  // with --keep-low-freq, every site is stored
+  CHECK_EQ(int(cd.core[1]), 1);
+  // with --keep-low-freq, every site is stored, but the cores are those
+  // with MAF >= maf
   Setup k;
   k.opt = ihs_options(write_file("freq.vcf", text));
   k.opt.keep_low_freq = true;
   k.start();
   CHECK(k.reader->next_chromosome(cd));
   CHECK_EQ(cd.ncol, 3u);
+  CHECK_EQ(int(cd.retained[1]), 1);
+  CHECK_EQ(int(cd.core[0]), 1);
+  CHECK_EQ(int(cd.core[1]), 0);
+  CHECK_EQ(int(cd.core[2]), 0);
 }
 
 TEST(reader_populations) {
@@ -131,6 +141,8 @@ TEST(reader_populations) {
   CHECK_NEAR(cd.freq(0, 1), 0.0, 0);
   CHECK_EQ(int(cd.retained[0]), 1);
   CHECK_EQ(int(cd.retained[1]), 0);
+  CHECK_EQ(int(cd.core[0]), 1);
+  CHECK_EQ(int(cd.core[1]), 0);
   // site b is monomorphic in both populations: not stored
   CHECK_EQ(cd.col[1], -1);
   // --pop selects populations
@@ -334,6 +346,14 @@ TEST(reader_two_files) {
   CHECK(s.reader->next_chromosome(cd));
   CHECK_EQ(cd.n_sites(), 2u); // y is not biallelic in --vcf
   CHECK_EQ(cd.ncol, 2u);      // XP: every site is stored
+  // XP: the role of a site is that of the pair (both populations), and its
+  // cores segregate in the two populations pooled
+  for (int g = 0; g < 2; g++) {
+    CHECK_EQ(int(cd.retained[g]), 1);
+    CHECK_EQ(int(cd.core[g]), 1);     // x: 1/4 and 3/6
+    CHECK_EQ(int(cd.retained[2 + g]), 1);
+    CHECK_EQ(int(cd.core[2 + g]), 1); // z: 0/4 and 1/6
+  }
   CHECK_NEAR(cd.freq(0, 0), 0.25, 0);
   CHECK_NEAR(cd.freq(0, 1), 0.5, 0);
   CHECK_NEAR(cd.freq(1, 1), 1.0 / 6, 1e-15);
@@ -376,10 +396,34 @@ TEST(options) {
   CHECK_EQ(o.pops.size(), 3u);
   CHECK_NEAR(o.max_extend, 1e6, 0);
   CHECK_EQ(o.map_file, std::string("m.map"));
+  // the options reach the kernel through ehh::scan_params()
+  ehh::ScanParams p = ehh::scan_params(o.stat, true, o.scan_options());
+  CHECK_EQ(p.stat, 0);
+  CHECK(!p.xp);
+  CHECK_NEAR(p.maf, 0.1, 0);
+  CHECK_NEAR(p.cutoff, 0.05, 0);
+  CHECK_NEAR(p.max_extend, 1e6, 0);
+  CHECK_NEAR(p.gap_scale, 20000, 0);
+  CHECK_NEAR(p.max_gap, 200000, 0);
+  CHECK_EQ(p.min_chunk, 2000);
   Options n;
-  CHECK(parse({"nsl", "--vcf", "x.vcf"}, n));
+  CHECK(parse({"nsl", "--vcf", "x.vcf", "--alt", "--trunc-ok"}, n));
   CHECK_NEAR(n.max_extend, 100, 0);
-  CHECK_NEAR(n.cutoff, 0, 0);
+  p = ehh::scan_params(n.stat, false, n.scan_options());
+  CHECK_EQ(p.stat, 1);
+  CHECK(!p.phased);
+  CHECK(p.alt && p.trunc_ok);
+  CHECK_NEAR(p.cutoff, 0, 0); // nSL has no cutoff
+  CHECK_NEAR(p.max_extend, 100, 0);
+  Options x;
+  CHECK(parse({"xpnsl", "--vcf", "x.vcf", "--pops", "p", "--cutoff", "0.2",
+               "--min-chunk", "100"}, x));
+  p = ehh::scan_params(x.stat, true, x.scan_options());
+  CHECK(p.xp);
+  CHECK_EQ(p.stat, 1);
+  CHECK_NEAR(p.cutoff, 0.2, 0); // applied to the pooled EHH
+  CHECK_NEAR(p.maf, 0, 0);      // XP statistics have no maf
+  CHECK_EQ(p.min_chunk, 100);
   Options e;
   CHECK_ERROR(parse({"ihs", "--vcf", "x.vcf"}, e), "needs a genetic map");
   CHECK_ERROR(parse({"nsl", "--vcf", "x.vcf", "--map", "m"}, e),

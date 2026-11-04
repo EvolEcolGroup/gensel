@@ -19,7 +19,9 @@
 namespace gensel {
 
 // The sites of one chromosome: all the biallelic SNPs kept by the filters,
-// with the allele counts of each population; the genotypes are stored only
+// with the allele counts of each population and the role of the site in
+// each (ehh::locus_role(): for XP statistics, the role of the site for the
+// two populations together, stored for both); the genotypes are stored only
 // for the sites used by at least one population.
 struct ChromData {
   std::string name;
@@ -31,6 +33,7 @@ struct ChromData {
   std::string ids;
   std::vector<double> n_alt, n_valid;   // [k * n_groups + g]
   std::vector<unsigned char> retained;  // [k * n_groups + g]: used by group g
+  std::vector<unsigned char> core;      // [k * n_groups + g]: a core of g
   std::vector<int> col;                 // column in geno, or -1
   // stored loci
   ByteBuffer geno;                      // nrow x ncol, column-major
@@ -45,16 +48,6 @@ struct ChromData {
   double freq(size_t k, int g) const {
     size_t i = k * n_groups + g;
     return n_alt[i] / n_valid[i]; // NaN if no valid genotype
-  }
-  // minor allele frequency, from the allele counts (so that frequencies
-  // equal to maf are compared exactly, as in tidygensel)
-  double maf(size_t k, int g) const {
-    size_t i = k * n_groups + g;
-    return minor_allele_freq(n_alt[i], n_valid[i]);
-  }
-  static double minor_allele_freq(double n_alt, double n_valid) {
-    double m = (n_alt < n_valid - n_alt) ? n_alt : n_valid - n_alt;
-    return m / n_valid; // NaN if no valid genotype
   }
   void clear();
 };

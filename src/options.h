@@ -5,13 +5,17 @@
 #include <string>
 #include <vector>
 
+#include "ehh_results.h"
+
 namespace gensel {
 
-enum class Stat { IHS, NSL, IHH12, XPEHH, XPNSL };
+// the statistics, as tidygensel's (their names are the commands of gensel)
+using Stat = ehh::Statistic;
 
 struct Options {
   Stat stat = Stat::IHS;
   std::string command;       // ihs, nsl, ihh12, xpehh, xpnsl
+                             // (ehh::statistic_name())
   std::string command_line;  // as typed, for the log
   // input
   std::string vcf, vcf_ref, pops_file, map_file;
@@ -40,17 +44,14 @@ struct Options {
   bool all_loci = false;
   bool quiet = false;
 
-  bool is_xp() const { return stat == Stat::XPEHH || stat == Stat::XPNSL; }
+  bool is_xp() const { return ehh::is_xp(stat); }
   // statistics that integrate over distances (and need --map or --pmap)
   bool uses_map() const {
     return stat == Stat::IHS || stat == Stat::IHH12 || stat == Stat::XPEHH;
   }
-  // stat code of the kernel: 0 iHS/XP-EHH, 1 nSL/XP-nSL, 2 iHH12
-  int kernel_stat() const {
-    if (stat == Stat::NSL || stat == Stat::XPNSL) return 1;
-    if (stat == Stat::IHH12) return 2;
-    return 0;
-  }
+  // the options that reach the kernel; ehh::scan_params() adds the fixed
+  // settings of each statistic (e.g. no cutoff for nSL, no maf for XP)
+  ehh::ScanOptions scan_options() const;
 };
 
 // Parse the command line. Returns false if the program should stop without

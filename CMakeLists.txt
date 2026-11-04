@@ -15,14 +15,12 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# The EHH core of tidygensel (src/ehh_core.h and src/ehh_core.cpp), from the
-# submodule external/tidygensel. GENSEL_PLACEHOLDER_CORE builds gensel with a
-# copy of the core's interface and a stub whose scans fail at run time, so
-# that the rest can be built and tested without the core.
-option(GENSEL_PLACEHOLDER_CORE
-       "Build with the placeholder core (no scans; for development)" OFF)
+# The C++ code shared with tidygensel, from the submodule external/tidygensel:
+# the EHH kernel (src/ehh_core.h and src/ehh_core.cpp) and the results layer
+# around it (src/ehh_results.h and src/ehh_results.cpp: loci, kernel
+# parameters, scores, statuses, standardisation)
 set(GENSEL_CORE_DIR "${PROJECT_SOURCE_DIR}/external/tidygensel/src" CACHE PATH
-    "Directory with the tidygensel core (ehh_core.h and ehh_core.cpp)")
+    "Directory with the tidygensel core (ehh_core.* and ehh_results.*)")
 option(GENSEL_BUILD_TESTS "Build the unit tests" ON)
 
 find_package(ZLIB REQUIRED)
@@ -31,36 +29,31 @@ if(NOT OpenMP_CXX_FOUND)
   message(WARNING "OpenMP not found: gensel will run on a single thread")
 endif()
 
-if(GENSEL_PLACEHOLDER_CORE)
-  message(WARNING "Building with the placeholder core: scans will fail")
-  set(CORE_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/placeholder")
-  set(CORE_SOURCES "${PROJECT_SOURCE_DIR}/placeholder/ehh_core_stub.cpp")
-  set(CORE_VERSION "placeholder")
-else()
-  if(NOT EXISTS "${GENSEL_CORE_DIR}/ehh_core.cpp" OR
-     NOT EXISTS "${GENSEL_CORE_DIR}/ehh_core.h")
+foreach(f ehh_core.h ehh_core.cpp ehh_results.h ehh_results.cpp)
+  if(NOT EXISTS "${GENSEL_CORE_DIR}/${f}")
     message(FATAL_ERROR
-      "The tidygensel core was not found in ${GENSEL_CORE_DIR}.\n"
+      "The tidygensel core was not found in ${GENSEL_CORE_DIR} (no ${f}).\n"
       "Run 'git submodule update --init' (the submodule must be on a "
-      "version of tidygensel with src/ehh_core.cpp), set GENSEL_CORE_DIR, "
-      "or configure with -DGENSEL_PLACEHOLDER_CORE=ON to build without it.")
+      "version of tidygensel with src/ehh_core.cpp and "
+      "src/ehh_results.cpp), or set GENSEL_CORE_DIR.")
   endif()
-  set(CORE_INCLUDE_DIR "${GENSEL_CORE_DIR}")
-  set(CORE_SOURCES "${GENSEL_CORE_DIR}/ehh_core.cpp")
-  # the version of the core: the commit of the tidygensel submodule
-  set(CORE_VERSION "unknown")
-  find_package(Git QUIET)
-  if(GIT_FOUND)
-    execute_process(
-      COMMAND "${GIT_EXECUTABLE}" -C "${GENSEL_CORE_DIR}" describe --always
-              --dirty --abbrev=10
-      OUTPUT_VARIABLE CORE_VERSION_GIT
-      OUTPUT_STRIP_TRAILING_WHITESPACE
-      ERROR_QUIET
-      RESULT_VARIABLE CORE_VERSION_RESULT)
-    if(CORE_VERSION_RESULT EQUAL 0 AND CORE_VERSION_GIT)
-      set(CORE_VERSION "${CORE_VERSION_GIT}")
-    endif()
+endforeach()
+set(CORE_INCLUDE_DIR "${GENSEL_CORE_DIR}")
+set(CORE_SOURCES "${GENSEL_CORE_DIR}/ehh_core.cpp"
+                 "${GENSEL_CORE_DIR}/ehh_results.cpp")
+# the version of the core: the commit of the tidygensel submodule
+set(CORE_VERSION "unknown")
+find_package(Git QUIET)
+if(GIT_FOUND)
+  execute_process(
+    COMMAND "${GIT_EXECUTABLE}" -C "${GENSEL_CORE_DIR}" describe --always
+            --dirty --abbrev=10
+    OUTPUT_VARIABLE CORE_VERSION_GIT
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+    RESULT_VARIABLE CORE_VERSION_RESULT)
+  if(CORE_VERSION_RESULT EQUAL 0 AND CORE_VERSION_GIT)
+    set(CORE_VERSION "${CORE_VERSION_GIT}")
   endif()
 endif()
 message(STATUS "tidygensel core: ${CORE_INCLUDE_DIR} (${CORE_VERSION})")
@@ -73,7 +66,6 @@ add_library(gensel_lib STATIC
   src/reader.cpp
   src/samples.cpp
   src/scan.cpp
-  src/scores.cpp
   src/util.cpp
   src/vcf.cpp
   ${CORE_SOURCES})

@@ -17,6 +17,19 @@
 
 namespace gensel {
 
+ehh::ScanOptions Options::scan_options() const {
+  ehh::ScanOptions o;
+  o.maf = maf;
+  o.cutoff = cutoff;
+  o.max_extend = max_extend;
+  o.gap_scale = gap_scale;
+  o.max_gap = max_gap;
+  o.trunc_ok = trunc_ok;
+  o.alt = alt;
+  o.min_chunk = min_chunk;
+  return o;
+}
+
 std::string version_string() {
   return std::string("gensel ") + GENSEL_VERSION +
          " (tidygensel core " + GENSEL_CORE_VERSION + ")";
@@ -95,7 +108,7 @@ const char* main_usage =
   "Other options: --help, --version.\n";
 
 std::string command_usage(Stat s, const std::string& cmd) {
-  bool xp = (s == Stat::XPEHH || s == Stat::XPNSL);
+  bool xp = ehh::is_xp(s);
   bool snp_based = (s == Stat::NSL || s == Stat::XPNSL);
   bool uses_map = (s == Stat::IHS || s == Stat::IHH12 || s == Stat::XPEHH);
   std::string u = "Usage: gensel " + cmd + " --vcf <file> ";
@@ -249,16 +262,11 @@ bool parse_options(int argc, char** argv, Options& opt) {
     std::cout << version_string() << "\n";
     return false;
   }
-  static const std::map<std::string, Stat> commands = {
-    {"ihs", Stat::IHS}, {"nsl", Stat::NSL}, {"ihh12", Stat::IHH12},
-    {"xpehh", Stat::XPEHH}, {"xpnsl", Stat::XPNSL}};
-  auto it = commands.find(cmd);
-  if (it == commands.end()) {
+  if (!ehh::statistic_from_name(cmd, &opt.stat)) {
     std::cerr << main_usage;
     throw Error("unknown statistic '" + cmd + "'");
   }
   opt.command = cmd;
-  opt.stat = it->second;
   if (opt.stat == Stat::NSL || opt.stat == Stat::XPNSL) opt.max_extend = 100;
   unsigned bit = stat_bit(opt.stat);
 
@@ -357,7 +365,6 @@ bool parse_options(int argc, char** argv, Options& opt) {
   opt.quiet = has("--quiet");
 
   // checks (as in tidygensel)
-  if (opt.stat == Stat::NSL) opt.cutoff = 0; // nSL has no cutoff
   if (!(opt.maf >= 0 && opt.maf < 0.5)) {
     throw Error("--maf should be >= 0 and < 0.5");
   }

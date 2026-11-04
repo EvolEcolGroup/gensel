@@ -1,79 +1,135 @@
-// Unit tests of scores, statuses and standardisation (compared with the
-// values of tidygensel's R functions).
+// Unit tests of the statuses, scores and standardisation of the loci, which
+// gensel takes from tidygensel's shared code (ehh_results.h), compared with
+// the values of tidygensel's R functions.
 #include <cmath>
 #include <limits>
+#include <string>
+#include <vector>
 
-#include "scores.h"
+#include "ehh_results.h"
+#include "options.h"
 #include "test_main.h"
 
 using namespace gensel;
 
 static const double NA = std::numeric_limits<double>::quiet_NaN();
 
+namespace {
+
+// the result of a locus as gensel computes it: its value columns (the score
+// last) and its status
+struct Result {
+  std::vector<double> values;
+  int status;
+  double score() const { return values.back(); }
+};
+
+Result result(Stat s, bool phased, const double* down, const double* up,
+              int st_down, int st_up) {
+  Result r;
+  r.values.assign(ehh::n_value_columns(s, phased), -1.0);
+  r.status = ehh::locus_result(s, phased, down, up, st_down, st_up, NA,
+                               r.values.data());
+  return r;
+}
+
+} // namespace
+
 TEST(combine_status) {
-  CHECK_EQ(combine_status(0, 0, true), LS_NOT_CORE);
-  CHECK_EQ(combine_status(1, 1, true), LS_OK);
-  CHECK_EQ(combine_status(1, 1, false), LS_ZERO_IHH);
+  CHECK_EQ(ehh::combine_status(ehh::ST_NOT_CORE, ehh::ST_NOT_CORE, true),
+           int(ehh::LS_NOT_CORE));
+  CHECK_EQ(ehh::combine_status(ehh::ST_OK, ehh::ST_OK, true), int(ehh::LS_OK));
+  CHECK_EQ(ehh::combine_status(ehh::ST_OK, ehh::ST_OK, false),
+           int(ehh::LS_ZERO_IHH));
   // the first reason to skip, downstream first
-  CHECK_EQ(combine_status(2, 3, true), LS_EDGE);
-  CHECK_EQ(combine_status(1, 3, true), LS_GAP);
-  CHECK_EQ(combine_status(3, 2, true), LS_GAP);
-  CHECK_EQ(combine_status(4, 4, true), LS_HETS);
-  CHECK_EQ(std::string(status_label(LS_ZERO_IHH)), "zero_ihh");
+  CHECK_EQ(ehh::combine_status(ehh::ST_EDGE, ehh::ST_GAP, true),
+           int(ehh::LS_EDGE));
+  CHECK_EQ(ehh::combine_status(ehh::ST_OK, ehh::ST_GAP, true),
+           int(ehh::LS_GAP));
+  CHECK_EQ(ehh::combine_status(ehh::ST_GAP, ehh::ST_EDGE, true),
+           int(ehh::LS_GAP));
+  CHECK_EQ(ehh::combine_status(ehh::ST_HETS, ehh::ST_HETS, true),
+           int(ehh::LS_HETS));
+}
+
+// the labels of the status column; gensel counts the loci by status code,
+// and lists the counts in the log with their labels, so every code from 0 to
+// n_locus_status - 1 must have one
+TEST(status_labels) {
+  CHECK_EQ(std::string(ehh::locus_status_label(ehh::LS_NOT_CORE)), "not_core");
+  CHECK_EQ(std::string(ehh::locus_status_label(ehh::LS_OK)), "ok");
+  CHECK_EQ(std::string(ehh::locus_status_label(ehh::LS_EDGE)), "edge");
+  CHECK_EQ(std::string(ehh::locus_status_label(ehh::LS_GAP)), "gap");
+  CHECK_EQ(std::string(ehh::locus_status_label(ehh::LS_HETS)), "hets");
+  CHECK_EQ(std::string(ehh::locus_status_label(ehh::LS_TOO_FEW)), "too_few");
+  CHECK_EQ(std::string(ehh::locus_status_label(ehh::LS_ZERO_IHH)), "zero_ihh");
+  for (int s = 0; s < ehh::n_locus_status; s++) {
+    CHECK(ehh::locus_status_label(s) != nullptr);
+  }
+  CHECK(ehh::locus_status_label(-1) == nullptr);
+  CHECK(ehh::locus_status_label(ehh::n_locus_status) == nullptr);
 }
 
 TEST(locus_result_phased) {
-  LocusResult r;
   double down[2] = {1.0, 0.5}, up[2] = {2.0, 1.0};
-  locus_result(Stat::IHS, true, down, up, 1, 1, r);
-  CHECK_EQ(r.status, LS_OK);
+  Result r = result(Stat::IHS, true, down, up, ehh::ST_OK, ehh::ST_OK);
+  CHECK_EQ(r.status, int(ehh::LS_OK));
   CHECK_EQ(r.values.size(), 3u);
   CHECK_NEAR(r.values[0], 3.0, 1e-15);
   CHECK_NEAR(r.values[1], 1.5, 1e-15);
-  CHECK_NEAR(r.score, std::log10(2.0), 1e-15);
+  CHECK_NEAR(r.score(), std::log10(2.0), 1e-15);
   // a zero integral: no score
   double down0[2] = {0.0, 0.5}, up0[2] = {0.0, 1.0};
-  locus_result(Stat::NSL, true, down0, up0, 1, 1, r);
-  CHECK_EQ(r.status, LS_ZERO_IHH);
-  CHECK(std::isnan(r.score));
+  r = result(Stat::NSL, true, down0, up0, ehh::ST_OK, ehh::ST_OK);
+  CHECK_EQ(r.status, int(ehh::LS_ZERO_IHH));
+  CHECK(std::isnan(r.score()));
   CHECK_NEAR(r.values[0], 0.0, 0);
   // edge: values are NA
-  locus_result(Stat::IHS, true, down, up, 1, 2, r);
-  CHECK_EQ(r.status, LS_EDGE);
-  CHECK(std::isnan(r.values[0]) && std::isnan(r.score));
+  r = result(Stat::IHS, true, down, up, ehh::ST_OK, ehh::ST_EDGE);
+  CHECK_EQ(r.status, int(ehh::LS_EDGE));
+  CHECK(std::isnan(r.values[0]) && std::isnan(r.score()));
+  // a locus that is not used in the population: not_core, all values NA,
+  // and no values per direction are needed
+  r = result(Stat::IHS, true, nullptr, nullptr, ehh::ST_NOT_CORE,
+             ehh::ST_NOT_CORE);
+  CHECK_EQ(r.status, int(ehh::LS_NOT_CORE));
+  for (double x : r.values) CHECK(std::isnan(x));
 }
 
 TEST(locus_result_unphased) {
-  LocusResult r;
   // ihh2, ihh0, ihh_not2, ihh_not0 per direction
   double down[4] = {2, 1, 1, 1}, up[4] = {2, 1, 1, 1};
-  locus_result(Stat::IHS, false, down, up, 1, 1, r);
+  Result r = result(Stat::IHS, false, down, up, ehh::ST_OK, ehh::ST_OK);
   CHECK_EQ(r.values.size(), 7u);
   double lr2 = std::log10(4.0 / 2.0), lr0 = std::log10(2.0 / 2.0);
   CHECK_NEAR(r.values[4], lr2, 1e-15);
   CHECK_NEAR(r.values[5], lr0, 1e-15);
-  CHECK_NEAR(r.score, lr2, 1e-15); // lr2 > lr0
+  CHECK_NEAR(r.score(), lr2, 1e-15); // lr2 > lr0
   double down2[4] = {1, 3, 1, 1}, up2[4] = {1, 3, 1, 1};
-  locus_result(Stat::IHS, false, down2, up2, 1, 1, r);
-  CHECK_NEAR(r.score, -std::log10(3.0), 1e-15); // -lr0
-  locus_result(Stat::IHS, false, down2, up2, 4, 4, r);
-  CHECK_EQ(r.status, LS_HETS);
+  r = result(Stat::IHS, false, down2, up2, ehh::ST_OK, ehh::ST_OK);
+  CHECK_NEAR(r.score(), -std::log10(3.0), 1e-15); // -lr0
+  r = result(Stat::IHS, false, down2, up2, ehh::ST_HETS, ehh::ST_HETS);
+  CHECK_EQ(r.status, int(ehh::LS_HETS));
+  r = result(Stat::NSL, false, nullptr, nullptr, ehh::ST_NOT_CORE,
+             ehh::ST_NOT_CORE);
+  CHECK_EQ(r.values.size(), 7u);
+  CHECK_EQ(r.status, int(ehh::LS_NOT_CORE));
+  for (double x : r.values) CHECK(std::isnan(x));
 }
 
 TEST(locus_result_xp_ihh12) {
-  LocusResult r;
   double down[2] = {1, 2}, up[2] = {3, 2};
-  locus_result(Stat::XPEHH, true, down, up, 1, 1, r);
+  Result r = result(Stat::XPEHH, true, down, up, ehh::ST_OK, ehh::ST_OK);
   CHECK_NEAR(r.values[0], 4, 0);
   CHECK_NEAR(r.values[1], 4, 0);
-  CHECK_NEAR(r.score, 0, 1e-15);
+  CHECK_NEAR(r.score(), 0, 1e-15);
   double d1[1] = {0}, u1[1] = {0};
-  locus_result(Stat::IHH12, true, d1, u1, 1, 1, r);
-  CHECK_EQ(r.status, LS_OK); // no zero check for iHH12
-  CHECK_NEAR(r.score, 0, 0);
-  CHECK_EQ(value_columns(Stat::IHH12, true).size(), 1u);
-  CHECK_EQ(value_columns(Stat::NSL, false)[2], std::string("sl_not2"));
-  CHECK_EQ(std_column(Stat::XPNSL), std::string("xpnsl_std"));
+  r = result(Stat::IHH12, true, d1, u1, ehh::ST_OK, ehh::ST_OK);
+  CHECK_EQ(r.status, int(ehh::LS_OK)); // no zero check for iHH12
+  CHECK_NEAR(r.score(), 0, 0);
+  CHECK_EQ(ehh::value_columns(Stat::IHH12, true).size(), 1u);
+  CHECK_EQ(ehh::value_columns(Stat::NSL, false)[2], std::string("sl_not2"));
+  CHECK_EQ(ehh::std_column(Stat::XPNSL), std::string("xpnsl_std"));
 }
 
 // reference values from tidygensel's standardise_by_freq() (R)
@@ -129,21 +185,33 @@ TEST(standardise_by_freq_matches_R) {
     -1.3584184406156719, 0.56723469235920088, 1.3036693141704017,
     -0.3418324595086748, -0.184316941381961, 0.43351536144181158,
     0.21126036607017856, -1.3363787280888086, -0.24539172768561382};
-  std::vector<double> r1 = standardise_by_freq(score, &freq, 4, 5);
-  std::vector<double> r2 = standardise_by_freq(score, nullptr, 1, 20);
+  std::vector<double> r1 = ehh::standardise_by_freq(score, &freq, 4, 5, NA);
+  std::vector<double> r2 = ehh::standardise_by_freq(score, nullptr, 1, 20, NA);
   for (int i = 0; i < n; i++) {
     CHECK_EQ(std::isnan(r1[i]), std::isnan(s1[i]));
     if (!std::isnan(s1[i])) CHECK_NEAR(r1[i], s1[i], 1e-12);
     CHECK_EQ(std::isnan(r2[i]), std::isnan(s2[i]));
     if (!std::isnan(s2[i])) CHECK_NEAR(r2[i], s2[i], 1e-12);
   }
+  // the form that gensel's outputs use (ResultWriter::finish()): the same
+  // values, and the number of loci standardised (for the log)
+  std::vector<double> out(n);
+  size_t n_std = ehh::standardise_by_freq(score.data(), freq.data(), n, 4, 5,
+                                          NA, out.data());
+  size_t n_expected = 0;
+  for (int i = 0; i < n; i++) {
+    n_expected += std::isnan(s1[i]) ? 0 : 1;
+    CHECK_EQ(std::isnan(out[i]), std::isnan(r1[i]));
+    if (!std::isnan(r1[i])) CHECK_EQ(out[i], r1[i]);
+  }
+  CHECK_EQ(n_std, n_expected);
   // a bin with equal scores, and too few scores
   std::vector<double> sc = {1.5, 1.5, 1.5, 1.5, 1.5, 1, 2, 3, 4, 5};
   std::vector<double> fr = {0.1, 0.1, 0.1, 0.1, 0.1, 0.6, 0.6, 0.6, 0.6, 0.6};
-  std::vector<double> r3 = standardise_by_freq(sc, &fr, 2, 5);
+  std::vector<double> r3 = ehh::standardise_by_freq(sc, &fr, 2, 5, NA);
   for (int i = 0; i < 5; i++) CHECK(std::isnan(r3[i]));
   CHECK_NEAR(r3[5], -1.2649110640673518, 1e-12);
   CHECK_NEAR(r3[7], 0, 1e-15);
-  std::vector<double> r4 = standardise_by_freq(sc, &fr, 2, 6);
+  std::vector<double> r4 = ehh::standardise_by_freq(sc, &fr, 2, 6, NA);
   for (int i = 0; i < 10; i++) CHECK(std::isnan(r4[i]));
 }
