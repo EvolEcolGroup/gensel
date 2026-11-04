@@ -18,9 +18,16 @@ from each core.
 that computes the same statistics on the `gen_tibble` objects of
 [tidypopgen](https://github.com/EvolEcolGroup/tidypopgen). Both use the
 same C++ kernel, which lives in tidygensel (`src/ehh_core.cpp`, free of any
-R dependency) and is included here as a git submodule, so that the two code
-bases cannot drift apart. The regression tests compare `gensel`'s output
-with `tidygensel`'s on the same data, locus by locus.
+R dependency) and is included here as a git submodule, so that the sweeps
+and the integrals of EHH are the same code. What surrounds the kernel is
+written separately in each program, in R in tidygensel and in
+`src/scores.cpp` and `src/scan.cpp` here: the choice of retained and core
+loci, the per-statistic parameters, the formulas of the scores, how the
+statuses of the two directions are combined, and the standardisation (see
+tidygensel's `dev/implementation.md`, section 3). The regression tests
+compare `gensel`'s output with `tidygensel`'s on the same data, locus by
+locus, so that a change to either side that makes them disagree fails
+them.
 
 ## Installation
 
