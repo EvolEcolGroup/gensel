@@ -157,7 +157,11 @@ Only scored loci are written; `--all-loci` writes every locus, with `NA`
 scores and a `status` column saying why there is none: `not_core` (not a
 core locus), `edge` (the end of the chromosome was reached before EHH
 decayed), `gap` (a gap longer than `--max-gap`), `hets` (unphased data,
-too many heterozygotes) or `zero_ihh` (an integral is zero).
+too many heterozygotes), `too_few` (EHH is undefined: fewer than 2
+haplotypes carry an allele at the core, or, for unphased data, fewer than 2
+individuals are homozygous for one of the alleles; 1 with `--alt`; for XP
+statistics, a population with fewer than 2 haplotypes; see tidygensel's
+`DECISIONS.md`, section 10) or `zero_ihh` (an integral is zero).
 
 ### Parameters
 

@@ -61,6 +61,7 @@ TEST(status_labels) {
   CHECK_EQ(std::string(ehh::locus_status_label(ehh::LS_EDGE)), "edge");
   CHECK_EQ(std::string(ehh::locus_status_label(ehh::LS_GAP)), "gap");
   CHECK_EQ(std::string(ehh::locus_status_label(ehh::LS_HETS)), "hets");
+  CHECK_EQ(std::string(ehh::locus_status_label(ehh::LS_TOO_FEW)), "too_few");
   CHECK_EQ(std::string(ehh::locus_status_label(ehh::LS_ZERO_IHH)), "zero_ihh");
   for (int s = 0; s < ehh::n_locus_status; s++) {
     CHECK(ehh::locus_status_label(s) != nullptr);
