@@ -161,7 +161,7 @@ too many heterozygotes), `too_few` (EHH is undefined: fewer than 2
 haplotypes carry an allele at the core, or, for unphased data, fewer than 2
 individuals are homozygous for one of the alleles; 1 with `--alt`; for XP
 statistics, a population with fewer than 2 haplotypes; see tidygensel's
-`DECISIONS.md`, section 10) or `zero_ihh` (an integral is zero).
+`dev_notes/decisions.md`, section 10) or `zero_ihh` (an integral is zero).
 
 ### Parameters
 
@@ -180,9 +180,10 @@ threads. See `gensel <statistic> --help`.
   scores, statuses and standardised scores are the same code, and the
   results are the same (see [Tests](#tests)). The choices where selscan's
   versions disagree, and the validation against selscan, are documented in
-  tidygensel's `DECISIONS.md`.
-- **selscan** is the reference implementation, and `gensel` reproduces its
-  results (see tidygensel's validation) with the same defaults and filters.
+  tidygensel's `dev_notes/decisions.md`.
+- **selscan** is the reference implementation, and `gensel` reproduces the
+  results of selscan v3.1.0 wherever EHH is defined (see tidygensel's
+  validation), with the same defaults and filters.
   The differences are selscan's input formats (`.hap`/`.map`, and its own
   VCF reader), its per-core algorithm, and the statistics and analyses that
   `gensel` does not implement (`norm` against neutral simulations, window
