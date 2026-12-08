@@ -200,13 +200,15 @@ TEST(reader_missing_genotypes) {
   CHECK_EQ(cd.n_sites(), 2u);
   CHECK_EQ(cd.pos[1], 400LL);
   CHECK_EQ(k.reader->stats().missing, 2u);
-  // XP statistics use every site
+  // XP statistics use every site that segregates in the pooled sample (as
+  // selscan v3.1.0): "rare" is monomorphic there, so its missing genotype
+  // is accepted, and the error names the next site
   Setup x;
   x.opt = ihs_options(path);
   x.opt.stat = Stat::XPEHH;
   x.opt.pops_file = write_file("pops_xp.txt", "s1\tA\ns2\tA\ns3\tB\ns4\tB\n");
   x.start();
-  CHECK_ERROR(x.reader->next_chromosome(cd), "site 1:200 (rare)");
+  CHECK_ERROR(x.reader->next_chromosome(cd), "site 1:300 (miss)");
 }
 
 TEST(reader_duplicates_and_order) {

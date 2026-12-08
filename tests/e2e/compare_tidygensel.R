@@ -5,7 +5,7 @@
 # with '/'), with a genetic map in selscan's format and a populations file;
 # gensel is run on them and tidygensel (loci_ihs(), loci_nsl(),
 # loci_ihh12(), loci_xpehh(), loci_xpnsl()) on a phased gen_tibble built
-# from the same haplotypes with gen_tibble_phased(). Every locus is compared
+# from the same haplotypes with gen_tibble(phased = TRUE). Every locus is compared
 # (gensel --all-loci): statuses, frequencies, integrals, scores and
 # standardised scores; then the default output (scored loci only).
 #
@@ -165,8 +165,8 @@ prepare <- function(name, ds) {
     position = ds$loci$position, genetic_dist = ds$loci$gpos,
     allele_ref = "A", allele_alt = "T"
   )
-  f$x <- gen_tibble_phased(ds$h,
-    indiv_meta = ds$indiv, loci = loci, quiet = TRUE
+  f$x <- tidypopgen::gen_tibble(ds$h,
+    indiv_meta = ds$indiv, loci = loci, phased = TRUE, quiet = TRUE
   )
   f$pops_names <- pops
   f

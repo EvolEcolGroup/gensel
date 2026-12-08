@@ -60,7 +60,9 @@ write.table(indiv, "example.pops",
 )
 
 # tidygensel results
-x <- gen_tibble_phased(h, indiv_meta = indiv, loci = loci, quiet = TRUE)
+x <- tidypopgen::gen_tibble(h,
+  indiv_meta = indiv, loci = loci, phased = TRUE, quiet = TRUE
+)
 xg <- dplyr::group_by(x, population)
 dir.create("expected", showWarnings = FALSE)
 write_result <- function(tg, file) {
