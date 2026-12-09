@@ -59,6 +59,17 @@ class LineReader {
   bool next_buffered(const char*& line, size_t& len, size_t& lineno);
   // put back the last line returned from the current chunk
   void unget();
+  // the current chunk: a number that changes at each refill, its lines (the
+  // i-th line, with its line number), and the index of the next line
+  size_t chunk_id() const { return chunk_id_; }
+  size_t chunk_size() const { return chunk_starts_.size(); }
+  size_t chunk_index() const { return chunk_idx_; }
+  void chunk_line(size_t i, const char*& line, size_t& len,
+                  size_t& lineno) const {
+    line = chunk_starts_[i];
+    len = chunk_lens_[i];
+    lineno = chunk_first_lineno_ + i;
+  }
 
   size_t line_number() const { return lineno_; }
   const std::string& path() const { return path_; }
@@ -87,6 +98,7 @@ class LineReader {
   std::vector<const char*> chunk_starts_;
   std::vector<size_t> chunk_lens_;
   size_t chunk_idx_ = 0;
+  size_t chunk_id_ = 0;
   size_t chunk_first_lineno_ = 1;
   size_t lineno_ = 0;
   // BGZF blocks of the current batch (compressed) and uncompressed offsets
@@ -180,7 +192,17 @@ class VcfFile {
  private:
   bool parse_record(const char* line, size_t len, size_t lineno,
                     VcfRecord& rec, std::string& err_msg) const;
+  // parse the records of the current chunk in parallel (with more than one
+  // thread), for next_buffered_record()
+  void parse_chunk();
   LineReader reader_;
+  int n_threads_ = 1;
+  // the records of the chunk parse_chunk() parsed (chunk_id() of the
+  // reader), one per line, and whether each line is a record parsed
+  // without error (1), or not (0: an error, an empty or a header line)
+  size_t parsed_chunk_ = static_cast<size_t>(-1);
+  std::vector<VcfRecord> parsed_;
+  std::vector<unsigned char> parsed_ok_;
   std::vector<std::string> samples_;
   VcfRecord cur_;
 };

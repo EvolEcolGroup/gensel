@@ -440,6 +440,7 @@ size_t LineReader::read_bytes(char* dest, size_t n) {
 bool LineReader::refill_chunk() {
   chunk_first_lineno_ += chunk_starts_.size();
   chunk_starts_.clear();
+  chunk_id_++;
   chunk_lens_.clear();
   chunk_idx_ = 0;
 
@@ -579,7 +580,8 @@ bool VcfRecord::is_biallelic_snp() const {
 }
 
 VcfFile::VcfFile(const std::string& path, size_t buffer_size, int n_threads)
-    : reader_(path, buffer_size, n_threads) {
+    : reader_(path, buffer_size, n_threads),
+      n_threads_(n_threads > 0 ? n_threads : 1) {
   const char* line;
   size_t len;
   bool found = false;
@@ -711,13 +713,53 @@ bool VcfFile::ensure_record() {
   }
 }
 
+void VcfFile::parse_chunk() {
+  const size_t n = reader_.chunk_size();
+  parsed_chunk_ = reader_.chunk_id();
+  if (parsed_.size() < n) parsed_.resize(n);
+  if (parsed_ok_.size() < n) parsed_ok_.resize(n);
+  // (the errors are found again, with their messages, by
+  // next_buffered_record(), on a single thread)
+  auto parse_one = [&](size_t i, std::string& err) {
+    const char* line;
+    size_t len, lineno;
+    reader_.chunk_line(i, line, len, lineno);
+    parsed_ok_[i] = len > 0 && line[0] != '#' &&
+                    parse_record(line, len, lineno, parsed_[i], err);
+  };
+#ifdef _OPENMP
+#pragma omp parallel num_threads(n_threads_)
+  {
+    std::string err;
+#pragma omp for schedule(static, 256)
+    for (long i = 0; i < static_cast<long>(n); i++) {
+      parse_one(static_cast<size_t>(i), err);
+    }
+  }
+#else
+  std::string err;
+  for (size_t i = 0; i < n; i++) parse_one(i, err);
+#endif
+}
+
 bool VcfFile::next_buffered_record(VcfRecord& rec, std::string& err_msg) {
   err_msg.clear();
   const char* line;
   size_t len;
   size_t lineno;
+  // with several threads, the records of the chunk are parsed in parallel
+  // the first time
+  const bool parallel = n_threads_ > 1;
+  if (parallel && parsed_chunk_ != reader_.chunk_id()) parse_chunk();
   while (reader_.next_buffered(line, len, lineno)) {
     if (len == 0 || line[0] == '#') continue;
+    if (parallel) {
+      const size_t i = reader_.chunk_index() - 1;
+      if (parsed_ok_[i]) {
+        rec = parsed_[i];
+        return true;
+      }
+    }
     return parse_record(line, len, lineno, rec, err_msg);
   }
   return false;
