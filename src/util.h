@@ -54,6 +54,7 @@ class ByteBuffer {
   // empty the buffer and free its memory
   void release();
   const unsigned char* data() const { return p_; }
+  unsigned char* data() { return p_; }
   size_t size() const { return size_; }
 
  private:

@@ -92,6 +92,12 @@ class InputReader {
                    const unsigned char* col);
   void commit_pending(ChromData& cd);
   void save_pending(size_t k, int n_groups);
+  // the genotypes of the sites a batch stores are copied into the chromosome
+  // after the batch is committed, in parallel (while defer_copies_): where
+  // each column goes in cd.geno, and where it is in batch_cols_
+  bool defer_copies_ = false;
+  std::vector<std::pair<size_t, const unsigned char*>> copies_;
+  void copy_columns(ChromData& cd);
   void finish_chromosome(ChromData& cd);
   void on_unphased(const VcfFile& f, const VcfRecord& rec, size_t sample);
 

@@ -154,7 +154,13 @@ void InputReader::commit_site(ChromData& cd, long long pos,
   cd.id_end.push_back(cd.ids.size());
   if (stored) {
     if (cd.nrow > 0) {
-      std::memcpy(cd.geno.append(cd.nrow), col, cd.nrow);
+      if (defer_copies_) {
+        // (cd.geno may move before the copy: its offset)
+        copies_.emplace_back(cd.geno.size(), col);
+        cd.geno.append(cd.nrow);
+      } else {
+        std::memcpy(cd.geno.append(cd.nrow), col, cd.nrow);
+      }
     }
     cd.col.push_back(static_cast<int>(cd.ncol++));
     stats_.stored++;
@@ -162,6 +168,27 @@ void InputReader::commit_site(ChromData& cd, long long pos,
     cd.col.push_back(-1);
   }
   stats_.sites++;
+}
+
+void InputReader::copy_columns(ChromData& cd) {
+  const size_t n = copies_.size();
+  const size_t nrow = cd.nrow;
+  unsigned char* geno = cd.geno.data();
+#ifdef _OPENMP
+  // (the new pages of cd.geno are first written here, also in parallel)
+  if (opt_.threads > 1 && n * nrow >= (static_cast<size_t>(1) << 20)) {
+#pragma omp parallel for num_threads(opt_.threads) schedule(static)
+    for (long i = 0; i < static_cast<long>(n); i++) {
+      std::memcpy(geno + copies_[i].first, copies_[i].second, nrow);
+    }
+    copies_.clear();
+    return;
+  }
+#endif
+  for (size_t i = 0; i < n; i++) {
+    std::memcpy(geno + copies_[i].first, copies_[i].second, nrow);
+  }
+  copies_.clear();
 }
 
 void InputReader::commit_pending(ChromData& cd) {
@@ -236,6 +263,9 @@ void InputReader::finish_chromosome(ChromData& cd) {
 
 bool InputReader::next_chromosome(ChromData& cd) {
   cd.clear();
+  // (after an error in the previous call)
+  defer_copies_ = false;
+  copies_.clear();
   cd.n_groups = static_cast<int>(L_.pops.size());
   cd.nrow = static_cast<size_t>(L_.nrow);
   if (done_) return false;
@@ -428,7 +458,9 @@ bool InputReader::next_chromosome(ChromData& cd) {
       }
 
       // Phase 3 (serial): check errors and unphased genotypes in exact file
-      // order, and commit sites to ChromData.
+      // order, and commit sites to ChromData (their genotypes are copied
+      // after the loop, in parallel).
+      defer_copies_ = true;
       for (size_t k = 0; k < K; k++) {
         const BatchItem& item = batch_[k];
         if (batch_err_src_[k] == 1) {
@@ -460,6 +492,8 @@ bool InputReader::next_chromosome(ChromData& cd) {
           save_pending(k, G);
         }
       }
+      defer_copies_ = false;
+      copy_columns(cd);
     }
 
     if (!phase1_error.empty()) {
