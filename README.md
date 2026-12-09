@@ -176,6 +176,11 @@ The defaults are selscan's and tidygensel's: `--maf 0.05`, `--cutoff 0.05`,
 have the same meaning as in selscan, and `--threads` sets the number of
 threads. See `gensel <statistic> --help`.
 
+With very large samples (more than about 300,000 haplotypes) the scan is
+limited by the memory of the machine rather than by its processor, and can
+be faster with fewer threads (e.g. `--threads 4` instead of 8): it is worth
+timing a few values.
+
 ## Relationship with tidygensel and selscan
 
 - **tidygensel** computes the same statistics in R, on `gen_tibble`
