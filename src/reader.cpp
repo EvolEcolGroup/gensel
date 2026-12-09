@@ -26,6 +26,9 @@ InputReader::InputReader(const Options& opt, const SampleLayout& layout,
                          VcfFile& vcf, VcfFile* ref, const GeneticMap* map)
     : opt_(opt), L_(layout), vcf_(vcf), ref_(ref), map_(map) {
   pending_.col.assign(static_cast<size_t>(L_.nrow), G_MISSING);
+  first_row_a_ = consecutive_rows(L_.row_of_sample);
+  if (ref_ != nullptr) first_row_b_ = consecutive_rows(L_.row_of_sample_ref);
+  group_runs_ = group_runs(L_.row_group);
   // iHH12 needs phased data; --unphased accepts any
   if (opt_.stat == Stat::IHH12) {
     mode_ = 1;
@@ -69,14 +72,16 @@ void InputReader::process_batch_item(size_t k, int n_groups,
   batch_err_src_[k] = 0;
   batch_stored_[k] = 0;
 
-  if (!vcf_.decode_record(item.rec_a, L_.row_of_sample, tl_col.data(),
+  if (!vcf_.decode_record(item.rec_a, L_.row_of_sample, first_row_a_,
+                          tl_col.data(),
                           batch_info_a_[k], tl_err)) {
     batch_err_src_[k] = 1;
     batch_err_[k] = tl_err;
     return;
   }
   if (ref_ != nullptr) {
-    if (!ref_->decode_record(item.rec_b, L_.row_of_sample_ref, tl_col.data(),
+    if (!ref_->decode_record(item.rec_b, L_.row_of_sample_ref, first_row_b_,
+                             tl_col.data(),
                              batch_info_b_[k], tl_err)) {
       batch_err_src_[k] = 2;
       batch_err_[k] = tl_err;
@@ -85,7 +90,7 @@ void InputReader::process_batch_item(size_t k, int n_groups,
   }
   if (item.dropped) return;
 
-  count_alleles(tl_col.data(), L_.row_group, n_groups, tl_counts);
+  count_alleles(tl_col.data(), group_runs_, n_groups, tl_counts);
   const size_t base = k * static_cast<size_t>(n_groups);
   bool any_missing = false;
   for (int g = 0; g < n_groups; g++) {

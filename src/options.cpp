@@ -32,7 +32,12 @@ ehh::ScanOptions Options::scan_options() const {
 
 std::string version_string() {
   return std::string("gensel ") + GENSEL_VERSION +
-         " (tidygensel core " + GENSEL_CORE_VERSION + ")";
+         " (tidygensel core " + GENSEL_CORE_VERSION +
+#ifdef GENSEL_HAVE_LIBDEFLATE
+         "; BGZF blocks decompressed with libdeflate)";
+#else
+         "; BGZF blocks decompressed with zlib)";
+#endif
 }
 
 namespace {

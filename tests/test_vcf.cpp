@@ -209,6 +209,181 @@ TEST(vcf_errors) {
   decode_one("ok1.vcf", h + "1\t1\t.\tA\tC\t.\t.\t.\tGT\t0|0\t0|1\t\n");
 }
 
+// records whose genotypes all have 3 characters are decoded in one pass
+// (decode_fixed_width()); the others, and those with mixed phasing, sample by
+// sample: both must give the same results
+TEST(vcf_fixed_width_records) {
+  std::vector<std::string> s = {"a", "b", "c", "d", "e"};
+  std::string path = write_file(
+    "fixed.vcf",
+    vcf_header(s) +
+      vcf_row("1", 1, ".", "A", "C", {"0|0", "0|1", "1|0", "1|1", "1|0"}) +
+      vcf_row("1", 2, ".", "A", "C", {"0/0", "0/1", "1/0", "1/1", "0/1"}) +
+      vcf_row("1", 3, ".", "A", "C", {"0|0", "0|1", "1/0", "1|1", "0|1"}) +
+      vcf_row("1", 4, ".", "A", ".", {"0|0", "0|0", "0|0", "0|0", "0|0"}) +
+      vcf_row("1", 5, ".", "A", "C", {"0|0", "0|1", "1|0", "1|1", "1|0"},
+              "GT:DP"));
+  VcfFile v(path);
+  unsigned char col[5];
+  std::vector<int> rows = {-1, 2, 0, -1, 1};
+  // phased
+  CHECK(v.next_record());
+  DecodeInfo info = v.decode(all_rows(5), col);
+  const unsigned char e1[5] = {G_00, G_01, G_10, G_11, G_10};
+  for (int i = 0; i < 5; i++) CHECK_EQ(int(col[i]), int(e1[i]));
+  CHECK_EQ(info.n_unphased, 0u);
+  unsigned char sub[3] = {99, 99, 99};
+  info = v.decode(rows, sub);
+  CHECK_EQ(int(sub[0]), int(G_10));
+  CHECK_EQ(int(sub[1]), int(G_10));
+  CHECK_EQ(int(sub[2]), int(G_01));
+  CHECK_EQ(info.n_unphased, 0u);
+  // unphased: only the samples kept are counted
+  CHECK(v.next_record());
+  info = v.decode(all_rows(5), col);
+  const unsigned char e2[5] = {0, 1, 1, 2, 1};
+  for (int i = 0; i < 5; i++) CHECK_EQ(int(col[i]), int(e2[i]));
+  CHECK_EQ(info.n_unphased, 5u);
+  CHECK_EQ(info.first_unphased, 0u);
+  info = v.decode(rows, sub);
+  CHECK_EQ(int(sub[0]), 1);
+  CHECK_EQ(int(sub[1]), 1);
+  CHECK_EQ(int(sub[2]), 1);
+  CHECK_EQ(info.n_unphased, 3u);
+  CHECK_EQ(info.first_unphased, 1u);
+  // mixed phasing
+  CHECK(v.next_record());
+  info = v.decode(all_rows(5), col);
+  const unsigned char e3[5] = {G_00, G_01, 1, G_11, G_01};
+  for (int i = 0; i < 5; i++) CHECK_EQ(int(col[i]), int(e3[i]));
+  CHECK_EQ(info.n_unphased, 1u);
+  CHECK_EQ(info.first_unphased, 2u);
+  // no ALT allele
+  CHECK(v.next_record());
+  info = v.decode(all_rows(5), col);
+  for (int i = 0; i < 5; i++) CHECK_EQ(int(col[i]), int(G_00));
+  // GT:DP without DP values: also 3 characters per genotype
+  CHECK(v.next_record());
+  info = v.decode(all_rows(5), col);
+  for (int i = 0; i < 5; i++) CHECK_EQ(int(col[i]), int(e1[i]));
+  // errors found in one pass are reported as sample by sample
+  std::vector<std::string> s2 = {"a", "b"};
+  std::string h = vcf_header(s2);
+  CHECK_ERROR(decode_one("f1.vcf", h + vcf_row("1", 1, ".", "A", "C", {"0|1", "0|2"})),
+              "invalid allele in the genotype of sample b");
+  CHECK_ERROR(decode_one("f2.vcf", h + vcf_row("1", 1, ".", "A", ".", {"0|0", "1|0"})),
+              "no ALT");
+  CHECK_ERROR(decode_one("f3.vcf", h + vcf_row("1", 1, ".", "A", "C", {"0|1", "0-1"})),
+              "invalid genotype for sample b");
+}
+
+// the same with enough samples for the SIMD pass of decode_fixed_width()
+// (16 genotypes at a time), the sample-by-sample decoding being the
+// reference: the genotypes in consecutive rows, in other rows, and records
+// where one genotype (in the SIMD pass, or in the last ones) needs the
+// sample-by-sample decoding
+TEST(vcf_fixed_width_records_many_samples) {
+  const size_t n = 41;
+  std::vector<std::string> s;
+  for (size_t i = 0; i < n; i++) s.push_back("s" + std::to_string(i));
+  const char* phased[4] = {"0|0", "0|1", "1|0", "1|1"};
+  const char* unphased[4] = {"0/0", "0/1", "1/0", "1/1"};
+  const unsigned char e_ph[4] = {G_00, G_01, G_10, G_11};
+  const unsigned char e_un[4] = {0, 1, 1, 2};
+  std::vector<std::string> gp(n), gu(n), gm(n), gb(n), gl(n);
+  for (size_t i = 0; i < n; i++) {
+    gp[i] = phased[(i * 7 + 3) % 4];
+    gu[i] = unphased[(i * 5 + 1) % 4];
+  }
+  gm = gp;
+  gm[20] = ".|1"; // a missing genotype in the SIMD pass
+  gb = gp;
+  gb[25] = "0|2"; // an invalid allele in the SIMD pass
+  gl = gu;
+  gl[n - 1] = "0|1"; // mixed phasing, in the last genotype
+  std::string text = vcf_header(s) + vcf_row("1", 1, ".", "A", "C", gp) +
+                     vcf_row("1", 2, ".", "A", "C", gu) +
+                     vcf_row("1", 3, ".", "A", "C", gm) +
+                     vcf_row("1", 4, ".", "A", "C", gl);
+  VcfFile v(write_file("fixed_many.vcf", text));
+  // consecutive rows (with an offset), and every other sample, reversed
+  std::vector<int> shifted(n), others(n);
+  for (size_t i = 0; i < n; i++) {
+    shifted[i] = static_cast<int>(i) + 3;
+    others[i] = (i % 2 == 0) ? static_cast<int>((n - 1 - i) / 2) : -1;
+  }
+  std::vector<unsigned char> col(n + 3), sub((n + 1) / 2);
+  // phased
+  CHECK(v.next_record());
+  DecodeInfo info = v.decode(shifted, col.data());
+  CHECK_EQ(info.n_unphased, 0u);
+  for (size_t i = 0; i < n; i++) {
+    CHECK_EQ(int(col[i + 3]), int(e_ph[(i * 7 + 3) % 4]));
+  }
+  info = v.decode(others, sub.data());
+  for (size_t i = 0; i < n; i += 2) {
+    CHECK_EQ(int(sub[(n - 1 - i) / 2]), int(e_ph[(i * 7 + 3) % 4]));
+  }
+  // unphased
+  CHECK(v.next_record());
+  info = v.decode(shifted, col.data());
+  CHECK_EQ(info.n_unphased, n);
+  CHECK_EQ(info.first_unphased, 0u);
+  for (size_t i = 0; i < n; i++) {
+    CHECK_EQ(int(col[i + 3]), int(e_un[(i * 5 + 1) % 4]));
+  }
+  info = v.decode(others, sub.data());
+  CHECK_EQ(info.n_unphased, (n + 1) / 2);
+  // a missing genotype
+  CHECK(v.next_record());
+  info = v.decode(shifted, col.data());
+  for (size_t i = 0; i < n; i++) {
+    const unsigned char e = (i == 20) ? G_MISSING : e_ph[(i * 7 + 3) % 4];
+    CHECK_EQ(int(col[i + 3]), int(e));
+  }
+  // mixed phasing in the last genotype
+  CHECK(v.next_record());
+  info = v.decode(shifted, col.data());
+  CHECK_EQ(info.n_unphased, n - 1);
+  CHECK_EQ(int(col[n - 1 + 3]), int(G_01));
+  // an invalid allele
+  CHECK_ERROR(decode_one("fixed_bad.vcf",
+                         vcf_header(s) + vcf_row("1", 1, ".", "A", "C", gb)),
+              "invalid allele in the genotype of sample s25");
+}
+
+TEST(count_alleles_many_rows) {
+  // groups of 37, 5 and 20 rows (and 3 rows ignored), with every byte value
+  // the decoder writes, compared with a direct count
+  const size_t n = 65;
+  const unsigned char values[5] = {G_00, G_01, G_11, G_MISSING, G_10};
+  const int alt[5] = {0, 1, 2, 0, 1};
+  std::vector<unsigned char> col(n);
+  std::vector<int> group(n);
+  for (size_t i = 0; i < n; i++) {
+    col[i] = values[(i * 3 + i / 7) % 5];
+    group[i] = (i < 37) ? 0 : (i < 42) ? 2 : (i < 45) ? -1 : 1;
+  }
+  AlleleCounts c;
+  count_alleles(col.data(), group, 3, c);
+  for (int g = 0; g < 3; g++) {
+    double e_alt = 0, e_valid = 0, e_missing = 0;
+    for (size_t i = 0; i < n; i++) {
+      if (group[i] != g) continue;
+      const int k = (i * 3 + i / 7) % 5;
+      if (values[k] == G_MISSING) {
+        e_missing++;
+      } else {
+        e_alt += alt[k];
+        e_valid += 2;
+      }
+    }
+    CHECK_EQ(c.n_alt[g], e_alt);
+    CHECK_EQ(c.n_valid[g], e_valid);
+    CHECK_EQ(c.n_missing[g], e_missing);
+  }
+}
+
 TEST(count_alleles_by_group) {
   const unsigned char col[6] = {G_00, G_01, G_11, G_10, G_MISSING, G_11};
   std::vector<int> group = {0, 0, 1, 1, 1, -1};

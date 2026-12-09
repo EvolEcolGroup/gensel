@@ -127,6 +127,11 @@ class InputReader {
   std::vector<unsigned char> batch_retained_, batch_core_, batch_stored_;
   std::vector<unsigned char> batch_cols_;
 
+  // consecutive_rows() of the samples of each file, and the runs of rows of
+  // each group (computed once)
+  int first_row_a_ = -1, first_row_b_ = -1;
+  std::vector<GroupRun> group_runs_;
+
   // phasing: 0 undecided, 1 phased (unphased genotypes are an error),
   // 2 unphased
   int mode_ = 0;

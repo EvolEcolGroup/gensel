@@ -11,12 +11,16 @@
 #define GENSEL_VCF_H
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include <zlib.h>
+
+// (libdeflate's decompressor, when gensel is built with libdeflate)
+struct libdeflate_decompressor;
 
 namespace gensel {
 
@@ -85,6 +89,16 @@ class LineReader {
   // BGZF blocks of the current batch (compressed) and uncompressed offsets
   std::vector<std::vector<unsigned char>> blocks_;
   std::vector<size_t> block_offset_;
+  // one libdeflate decompressor per thread (allocated when first needed;
+  // unused without libdeflate)
+  std::vector<libdeflate_decompressor*> decompressors_;
+  // the offsets of the newlines in each block of the current batch, found by
+  // the threads that decompress the blocks (while the data are in their
+  // cache), and the positions in buffer_ of the newlines of the BGZF data
+  // read since the start of the current chunk (so that refill_chunk() need
+  // not search the whole chunk again, on a single thread)
+  std::vector<std::vector<uint16_t>> block_nl_;
+  std::vector<size_t> nl_pos_;
 };
 
 // The result of decoding the genotypes of a record.
@@ -152,9 +166,10 @@ class VcfFile {
                     unsigned char* col) const;
 
   // Thread-safe genotype decoder for a parsed VcfRecord (does not throw;
-  // returns false and fills err_msg on error).
+  // returns false and fills err_msg on error). first_row is
+  // consecutive_rows(row_of_sample), computed once by the caller.
   bool decode_record(const VcfRecord& rec,
-                     const std::vector<int>& row_of_sample,
+                     const std::vector<int>& row_of_sample, int first_row,
                      unsigned char* col,
                      DecodeInfo& info,
                      std::string& err_msg) const;
@@ -167,11 +182,24 @@ class VcfFile {
   VcfRecord cur_;
 };
 
+// the row of sample 0 if the samples go to consecutive rows
+// (row_of_sample[i] == row_of_sample[0] + i >= 0 for all i), or -1
+int consecutive_rows(const std::vector<int>& row_of_sample);
+
 // counts of the alleles in a column of genotype bytes, for each group of
 // rows (row_group[r] in 0..n_groups-1, or -1 to ignore the row)
 struct AlleleCounts {
   std::vector<double> n_alt, n_valid, n_missing; // one per group
 };
+// the runs of consecutive rows of the same group (group_runs(), computed
+// once), for count_alleles()
+struct GroupRun {
+  size_t begin, end;
+  int group;
+};
+std::vector<GroupRun> group_runs(const std::vector<int>& row_group);
+void count_alleles(const unsigned char* col, const std::vector<GroupRun>& runs,
+                   int n_groups, AlleleCounts& out);
 void count_alleles(const unsigned char* col, const std::vector<int>& row_group,
                    int n_groups, AlleleCounts& out);
 

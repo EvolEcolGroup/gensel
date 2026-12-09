@@ -12,6 +12,16 @@
 #include <cstdint>
 #include <cstring>
 
+#ifdef GENSEL_HAVE_LIBDEFLATE
+#include <libdeflate.h>
+#endif
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
 #include "util.h"
 
 namespace gensel {
@@ -43,6 +53,93 @@ inline bool is_base(char c) {
   default:
     return false;
   }
+}
+
+// The genotypes of a record whose genotypes all have 3 characters ("0|1",
+// "1/1", ...), the layout of most VCFs that hold only GT: genotype i then
+// starts at g + 4 i, and the n genotypes fill exactly 4 n - 1 characters.
+// Decodes them in one pass, without looking for the end of each field, if
+// all are diploid genotypes of alleles 0 to max_u with the separator of the
+// first ('|' or '/'); otherwise (a missing or haploid genotype, mixed
+// phasing, an invalid allele) returns false, having written some of col,
+// and the caller decodes the record sample by sample, which also reports
+// the errors. The genotype of sample i goes to col[rows[i]], if rows[i] >= 0.
+template <bool Phased>
+bool decode_fixed_width(const unsigned char* g, size_t n, const int* rows,
+                        int first_row, unsigned max_u, unsigned char* col) {
+  // (0,0) -> 0|0, (0,1) -> 0|1, (1,0) -> 1|0, (1,1) -> 1|1
+  static constexpr unsigned char phased_lut[4] = {G_00, G_01, G_10, G_11};
+  const unsigned char sep = Phased ? '|' : '/';
+  size_t i = 0;
+#if defined(__SSE2__)
+  // 16 genotypes (64 characters) at a time, all but the last genotype of
+  // the record (not followed by a tab). Each genotype "a|b\t" is a 32-bit
+  // lane holding the bytes a, |, b, \t (x86 is little-endian): it is valid
+  // if, with the lowest bit of each allele cleared when the alleles may be 1,
+  // it equals '0', sep, '0', '\t'.
+  if (n > 16) {
+    // with the samples in consecutive rows, the bytes are stored as they are
+    // decoded (otherwise through a buffer)
+    const bool consecutive = first_row >= 0;
+    const int r0 = first_row;
+    const __m128i mask = _mm_set1_epi32(
+      static_cast<int>(max_u ? 0xFFFEFFFEu : 0xFFFFFFFFu));
+    const __m128i pattern = _mm_set1_epi32(
+      static_cast<int>(0x09300030u | (static_cast<unsigned>(sep) << 8)));
+    const __m128i one = _mm_set1_epi32(1);
+    __m128i ok = _mm_set1_epi32(-1);
+    alignas(16) unsigned char buf[16];
+    for (; i + 16 < n; i += 16) {
+      __m128i c[4];
+      for (int k = 0; k < 4; k++) {
+        const __m128i v = _mm_loadu_si128(
+          reinterpret_cast<const __m128i*>(g + 4 * (i + 4 * k)));
+        ok = _mm_and_si128(
+          ok, _mm_cmpeq_epi32(_mm_and_si128(v, mask), pattern));
+        const __m128i a = _mm_and_si128(v, one);
+        const __m128i b = _mm_and_si128(_mm_srli_epi32(v, 16), one);
+        // phased: b + 4 a - 3 a b (0|0 -> 0, 0|1 -> 1, 1|0 -> 4, 1|1 -> 2);
+        // unphased: a + b
+        if (Phased) {
+          const __m128i ab = _mm_and_si128(a, b);
+          c[k] = _mm_sub_epi32(
+            _mm_add_epi32(b, _mm_slli_epi32(a, 2)),
+            _mm_add_epi32(ab, _mm_slli_epi32(ab, 1)));
+        } else {
+          c[k] = _mm_add_epi32(a, b);
+        }
+      }
+      const __m128i bytes = _mm_packus_epi16(_mm_packs_epi32(c[0], c[1]),
+                                             _mm_packs_epi32(c[2], c[3]));
+      if (consecutive) {
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(col + r0 + i), bytes);
+      } else {
+        _mm_store_si128(reinterpret_cast<__m128i*>(buf), bytes);
+        for (size_t k = 0; k < 16; k++) {
+          const int r = rows[i + k];
+          if (r >= 0) col[r] = buf[k];
+        }
+      }
+    }
+    if (_mm_movemask_epi8(ok) != 0xFFFF) return false;
+  }
+#endif
+  unsigned bad = 0;
+  for (g += 4 * i; i < n; i++, g += 4) {
+    // (characters below '0' wrap around to large values)
+    const unsigned a = static_cast<unsigned>(g[0]) - '0';
+    const unsigned b = static_cast<unsigned>(g[2]) - '0';
+    bad |= static_cast<unsigned>(a > max_u) | static_cast<unsigned>(b > max_u) |
+           static_cast<unsigned>(g[1] != sep);
+    // (the last genotype ends the line: g[3] is then not read)
+    if (i + 1 < n) bad |= static_cast<unsigned>(g[3] != '\t');
+    const int r = rows[i];
+    if (r >= 0) {
+      col[r] = Phased ? phased_lut[((a & 1u) << 1) | (b & 1u)]
+                      : static_cast<unsigned char>((a & 1u) + (b & 1u));
+    }
+  }
+  return bad == 0;
 }
 
 } // namespace
@@ -81,6 +178,11 @@ LineReader::LineReader(const std::string& path, size_t buffer_size,
 LineReader::~LineReader() {
   if (gz_ != nullptr) gzclose(gz_);
   if (fp_ != nullptr) std::fclose(fp_);
+#ifdef GENSEL_HAVE_LIBDEFLATE
+  for (libdeflate_decompressor* d : decompressors_) {
+    if (d != nullptr) libdeflate_free_decompressor(d);
+  }
+#endif
 }
 
 bool LineReader::read_bgzf_block(std::vector<unsigned char>& block) {
@@ -140,7 +242,85 @@ size_t LineReader::read_bgzf(size_t n_data, size_t min_bytes) {
   }
   std::vector<char> block_ok(n_blocks, 1);
   char* out = (total > 0) ? (&buffer_[n_data]) : nullptr;
+  if (block_nl_.size() < n_blocks) block_nl_.resize(n_blocks);
+  // the newlines of block i (once decompressed), as offsets in the block
+  // (< 65536)
+  auto index_newlines = [&](size_t i) {
+    std::vector<uint16_t>& nl = block_nl_[i];
+    nl.clear();
+    const size_t out_size = block_offset_[i + 1] - block_offset_[i];
+    if (out_size == 0) return;
+    const char* b = out + block_offset_[i];
+    const char* e = b + out_size;
+    for (const char* q = b;
+         (q = static_cast<const char*>(
+            std::memchr(q, '\n', static_cast<size_t>(e - q)))) != nullptr;
+         q++) {
+      nl.push_back(static_cast<uint16_t>(q - b));
+    }
+  };
 
+#ifdef GENSEL_HAVE_LIBDEFLATE
+  // the raw deflate data of block i is between its 18-byte header and its
+  // 8-byte footer (CRC32 and uncompressed size)
+  int n_dec = 1;
+#ifdef _OPENMP
+  if (n_threads_ > 1 && n_blocks > 1) n_dec = n_threads_;
+#endif
+  if (decompressors_.size() < static_cast<size_t>(n_dec)) {
+    decompressors_.resize(n_dec, nullptr);
+  }
+  for (int t = 0; t < n_dec; t++) {
+    if (decompressors_[t] == nullptr) {
+      decompressors_[t] = libdeflate_alloc_decompressor();
+      if (decompressors_[t] == nullptr) {
+        throw Error("cannot allocate a decompressor to read " + path_);
+      }
+    }
+  }
+  auto inflate_one = [&](libdeflate_decompressor* d, size_t i) {
+    const std::vector<unsigned char>& block = blocks_[i];
+    const size_t out_size = block_offset_[i + 1] - block_offset_[i];
+    unsigned char* this_out =
+      (out_size > 0) ? reinterpret_cast<unsigned char*>(out + block_offset_[i])
+                     : nullptr;
+    // (as with zlib, below, an empty block, e.g. the end-of-file marker, is
+    // only checked by its CRC)
+    size_t n_out = 0;
+    if (out_size > 0 &&
+        (libdeflate_deflate_decompress(d, block.data() + 18,
+                                       block.size() - 26, this_out, out_size,
+                                       &n_out) != LIBDEFLATE_SUCCESS ||
+         n_out != out_size)) {
+      block_ok[i] = 0;
+      return;
+    }
+    const uint32_t crc =
+      (out_size > 0) ? libdeflate_crc32(0, this_out, out_size) : 0;
+    if (crc != read_le(&block[block.size() - 8], 4)) {
+      block_ok[i] = 0;
+      return;
+    }
+    index_newlines(i);
+  };
+#ifdef _OPENMP
+  if (n_dec > 1) {
+#pragma omp parallel num_threads(n_dec)
+    {
+      libdeflate_decompressor* d = decompressors_[omp_get_thread_num()];
+#pragma omp for schedule(dynamic, 4)
+      for (long i = 0; i < static_cast<long>(n_blocks); i++) {
+        inflate_one(d, static_cast<size_t>(i));
+      }
+    }
+  } else
+#endif
+  {
+    for (size_t i = 0; i < n_blocks; i++) {
+      inflate_one(decompressors_[0], i);
+    }
+  }
+#else
   auto inflate_one = [&](z_stream& zs, bool zs_ok, size_t i) {
     const std::vector<unsigned char>& block = blocks_[i];
     size_t out_size = block_offset_[i + 1] - block_offset_[i];
@@ -164,7 +344,9 @@ size_t LineReader::read_bgzf(size_t n_data, size_t min_bytes) {
       (out_size > 0) ? crc32(0L, this_out, static_cast<uInt>(out_size)) : 0;
     if (crc != read_le(&block[block.size() - 8], 4)) {
       block_ok[i] = 0;
+      return;
     }
+    index_newlines(i);
   };
 
 #ifdef _OPENMP
@@ -191,12 +373,17 @@ size_t LineReader::read_bgzf(size_t n_data, size_t min_bytes) {
     }
     if (zs_ok) inflateEnd(&zs);
   }
+#endif
 
   for (size_t i = 0; i < n_blocks; i++) {
     if (!block_ok[i]) {
       throw Error("error decompressing BGZF file " + path_ +
                   " (corrupted block?)");
     }
+  }
+  for (size_t i = 0; i < n_blocks; i++) {
+    const size_t b = n_data + block_offset_[i];
+    for (uint16_t k : block_nl_[i]) nl_pos_.push_back(b + k);
   }
   return total;
 }
@@ -251,6 +438,9 @@ bool LineReader::refill_chunk() {
   size_t n_data = n_carry_;
   n_carry_ = 0;
   carry_start_ = 0;
+  // (the data carried over, an incomplete line, have no newline: the
+  // newlines of the chunk are those of the BGZF blocks read below)
+  nl_pos_.clear();
 
   size_t last_newline = 0;
   bool found_newline = false;
@@ -266,11 +456,18 @@ bool LineReader::refill_chunk() {
       }
       n_data += n_read;
     }
-    for (size_t i = n_data; i > 0; i--) {
-      if (buffer_[i - 1] == '\n') {
-        last_newline = i - 1;
+    if (is_bgzf_) {
+      if (!nl_pos_.empty()) {
+        last_newline = nl_pos_.back();
         found_newline = true;
-        break;
+      }
+    } else {
+      for (size_t i = n_data; i > 0; i--) {
+        if (buffer_[i - 1] == '\n') {
+          last_newline = i - 1;
+          found_newline = true;
+          break;
+        }
       }
     }
     if (found_newline || at_eof_) break;
@@ -286,6 +483,7 @@ bool LineReader::refill_chunk() {
       buffer_.resize(buffer_.size() + 1);
     }
     buffer_[n_data] = '\n';
+    if (is_bgzf_) nl_pos_.push_back(n_data);
     chunk_end = n_data + 1;
   } else {
     chunk_end = last_newline + 1;
@@ -293,10 +491,9 @@ bool LineReader::refill_chunk() {
     n_carry_ = n_data - chunk_end;
   }
 
+  // the lines of the chunk, NUL-terminated (without "\n" or "\r\n")
   char* p = buffer_.data();
-  char* end = p + chunk_end;
-  while (p < end) {
-    char* nl = static_cast<char*>(std::memchr(p, '\n', static_cast<size_t>(end - p)));
+  auto add_line = [&](char* nl) {
     *nl = '\0';
     size_t len = static_cast<size_t>(nl - p);
     if (len > 0 && p[len - 1] == '\r') {
@@ -305,6 +502,18 @@ bool LineReader::refill_chunk() {
     chunk_starts_.push_back(p);
     chunk_lens_.push_back(len);
     p = nl + 1;
+  };
+  if (is_bgzf_) {
+    // (all the newlines read are in the chunk: those after its end would
+    // have made it longer)
+    char* b = buffer_.data();
+    for (size_t k : nl_pos_) add_line(b + k);
+  } else {
+    char* end = p + chunk_end;
+    while (p < end) {
+      add_line(static_cast<char*>(
+        std::memchr(p, '\n', static_cast<size_t>(end - p))));
+    }
   }
   return !chunk_starts_.empty();
 }
@@ -490,7 +699,7 @@ bool VcfFile::next_buffered_record(VcfRecord& rec, std::string& err_msg) {
 
 bool VcfFile::decode_record(const VcfRecord& rec,
                             const std::vector<int>& row_of_sample,
-                            unsigned char* col,
+                            int first_row, unsigned char* col,
                             DecodeInfo& info,
                             std::string& err_msg) const {
   info = DecodeInfo{};
@@ -514,6 +723,27 @@ bool VcfFile::decode_record(const VcfRecord& rec,
   const unsigned char max_u = no_alt ? 0u : 1u;
   const int* rows = row_of_sample.data();
   const char* p = rec.genotypes;
+
+  // all genotypes with 3 characters (e.g. only GT, no missing genotypes):
+  // decoded in one pass
+  if (static_cast<size_t>(end - p) == 4 * n - 1) {
+    const unsigned char* g = reinterpret_cast<const unsigned char*>(p);
+    if (g[1] == '|') {
+      if (decode_fixed_width<true>(g, n, rows, first_row, max_u, col)) {
+        return true;
+      }
+    } else if (g[1] == '/') {
+      if (decode_fixed_width<false>(g, n, rows, first_row, max_u, col)) {
+        // all the genotypes of the samples kept are unphased
+        for (size_t i = 0; i < n; i++) {
+          if (rows[i] >= 0) {
+            if (info.n_unphased++ == 0) info.first_unphased = i;
+          }
+        }
+        return true;
+      }
+    }
+  }
 
   for (size_t i = 0; i < n; i++) {
     if (p == nullptr) {
@@ -632,7 +862,8 @@ DecodeInfo VcfFile::decode(const std::vector<int>& row_of_sample,
                            unsigned char* col) const {
   DecodeInfo info;
   std::string err_msg;
-  if (!decode_record(cur_, row_of_sample, col, info, err_msg)) {
+  if (!decode_record(cur_, row_of_sample, consecutive_rows(row_of_sample),
+                     col, info, err_msg)) {
     throw Error(err_msg);
   }
   return info;
@@ -640,7 +871,35 @@ DecodeInfo VcfFile::decode(const std::vector<int>& row_of_sample,
 
 /******************************************************************************/
 
+int consecutive_rows(const std::vector<int>& row_of_sample) {
+  if (row_of_sample.empty() || row_of_sample[0] < 0) return -1;
+  const int r0 = row_of_sample[0];
+  for (size_t i = 1; i < row_of_sample.size(); i++) {
+    if (row_of_sample[i] != r0 + static_cast<int>(i)) return -1;
+  }
+  return r0;
+}
+
+std::vector<GroupRun> group_runs(const std::vector<int>& row_group) {
+  std::vector<GroupRun> runs;
+  const size_t nrow = row_group.size();
+  size_t r = 0;
+  while (r < nrow) {
+    const int g = row_group[r];
+    size_t r_end = r + 1;
+    while (r_end < nrow && row_group[r_end] == g) r_end++;
+    if (g >= 0) runs.push_back(GroupRun{r, r_end, g});
+    r = r_end;
+  }
+  return runs;
+}
+
 void count_alleles(const unsigned char* col, const std::vector<int>& row_group,
+                   int n_groups, AlleleCounts& out) {
+  count_alleles(col, group_runs(row_group), n_groups, out);
+}
+
+void count_alleles(const unsigned char* col, const std::vector<GroupRun>& runs,
                    int n_groups, AlleleCounts& out) {
   // Low 32 bits: alt allele count (0, 1, or 2); high 32 bits: valid allele
   // count (2 for valid diploid genotypes G_00/G_01/G_11/G_10, 0 otherwise).
@@ -664,16 +923,43 @@ void count_alleles(const unsigned char* col, const std::vector<int>& row_group,
     v = big_valid.data();
     m = big_miss.data();
   }
-  const size_t nrow = row_group.size();
-  const int* rg = row_group.data();
-  size_t r = 0;
-  while (r < nrow) {
-    const int g = rg[r];
-    size_t r_end = r + 1;
-    while (r_end < nrow && rg[r_end] == g) r_end++;
-    if (g >= 0) {
+  for (const GroupRun& run : runs) {
+    const int g = run.group;
+    const size_t r = run.begin;
+    const size_t r_end = run.end;
+    {
       uint64_t acc0 = 0, acc1 = 0, acc2 = 0, acc3 = 0;
       size_t i = r;
+#if defined(__SSE2__)
+      // 16 bytes at a time: the genotypes 0|0, 0|1, 1|1 and 1|0 (bytes 0, 1,
+      // 2 and 4) are valid, with (b & 3) + (b >> 2) ALT alleles; any other
+      // byte (3, missing) has no valid allele, as in packed_lut
+      {
+        const __m128i zero = _mm_setzero_si128();
+        const __m128i three = _mm_set1_epi8(3);
+        const __m128i four = _mm_set1_epi8(4);
+        const __m128i ones = _mm_set1_epi8(1);
+        __m128i sum_alt = zero, sum_valid = zero;
+        for (; i + 16 <= r_end; i += 16) {
+          const __m128i b =
+            _mm_loadu_si128(reinterpret_cast<const __m128i*>(col + i));
+          // valid: b <= 4 and b != 3
+          const __m128i valid = _mm_andnot_si128(
+            _mm_cmpeq_epi8(b, three),
+            _mm_cmpeq_epi8(_mm_min_epu8(b, four), b));
+          const __m128i alt = _mm_and_si128(
+            valid, _mm_add_epi8(_mm_and_si128(b, three),
+                                _mm_and_si128(_mm_srli_epi16(b, 2), ones)));
+          sum_alt = _mm_add_epi64(sum_alt, _mm_sad_epu8(alt, zero));
+          sum_valid = _mm_add_epi64(
+            sum_valid, _mm_sad_epu8(_mm_and_si128(valid, ones), zero));
+        }
+        alignas(16) uint64_t s_alt[2], s_valid[2];
+        _mm_store_si128(reinterpret_cast<__m128i*>(s_alt), sum_alt);
+        _mm_store_si128(reinterpret_cast<__m128i*>(s_valid), sum_valid);
+        acc0 = (s_alt[0] + s_alt[1]) | ((2 * (s_valid[0] + s_valid[1])) << 32);
+      }
+#endif
       for (; i + 4 <= r_end; i += 4) {
         acc0 += packed_lut[col[i]];
         acc1 += packed_lut[col[i + 1]];
@@ -688,7 +974,6 @@ void count_alleles(const unsigned char* col, const std::vector<int>& row_group,
       v[g] += vg;
       m[g] += static_cast<long long>(r_end - r) - (vg >> 1);
     }
-    r = r_end;
   }
   out.n_alt.resize(n_groups);
   out.n_valid.resize(n_groups);

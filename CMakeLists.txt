@@ -82,6 +82,29 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(gensel_lib PRIVATE -Wall -Wextra)
 endif()
 
+# libdeflate (https://github.com/ebiggers/libdeflate, packaged as
+# libdeflate-dev or libdeflate on most systems; htslib uses it too)
+# decompresses the blocks of bgzipped files about twice as fast as zlib, and
+# checks their CRC32 about three times as fast; without it, zlib does both.
+option(GENSEL_LIBDEFLATE
+  "Decompress BGZF blocks with libdeflate, if it is found" ON)
+set(GENSEL_HAVE_LIBDEFLATE OFF)
+if(GENSEL_LIBDEFLATE)
+  find_path(LIBDEFLATE_INCLUDE_DIR libdeflate.h)
+  find_library(LIBDEFLATE_LIBRARY NAMES deflate libdeflate)
+  if(LIBDEFLATE_INCLUDE_DIR AND LIBDEFLATE_LIBRARY)
+    set(GENSEL_HAVE_LIBDEFLATE ON)
+    target_include_directories(gensel_lib PRIVATE "${LIBDEFLATE_INCLUDE_DIR}")
+    target_link_libraries(gensel_lib PUBLIC "${LIBDEFLATE_LIBRARY}")
+    target_compile_definitions(gensel_lib PRIVATE GENSEL_HAVE_LIBDEFLATE=1)
+  endif()
+endif()
+if(GENSEL_HAVE_LIBDEFLATE)
+  message(STATUS "BGZF blocks: libdeflate (${LIBDEFLATE_LIBRARY})")
+else()
+  message(STATUS "BGZF blocks: zlib (libdeflate not found or not used)")
+endif()
+
 # On Intel CPUs affected by the "JCC erratum", the speed of the hot loops of
 # the core depends on where they fall relative to 32-byte boundaries, which
 # changes with unrelated edits; this assembler option removes the
