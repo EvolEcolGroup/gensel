@@ -14,6 +14,34 @@ static std::vector<int> all_rows(size_t n) {
   return r;
 }
 
+// the numbers parse_double() accepts (decimal only, the whole string, finite)
+TEST(util_parse_double) {
+  double x = 0;
+  CHECK(parse_double("0.00002031604011221", x));
+  CHECK_EQ(x, 0.00002031604011221);
+  CHECK(parse_double("+1.5", x));
+  CHECK_EQ(x, 1.5);
+  CHECK(parse_double("-2", x));
+  CHECK_EQ(x, -2.0);
+  CHECK(parse_double(".5", x));
+  CHECK_EQ(x, 0.5);
+  CHECK(parse_double("5.", x));
+  CHECK_EQ(x, 5.0);
+  CHECK(parse_double("1e-3", x));
+  CHECK_EQ(x, 0.001);
+  CHECK(parse_double("2.5E+2", x));
+  CHECK_EQ(x, 250.0);
+  CHECK(parse_double("1e-400", x)); // underflow: 0, as strtod
+  CHECK_EQ(x, 0.0);
+  const char* bad[] = {"", "+", "-", "+-1", "1e", "1.5x", " 1", "1 ",
+                       "0x1p3", "inf", "nan", "1e400", "1..2", "--1"};
+  for (const char* b : bad) {
+    if (parse_double(b, x)) {
+      CHECK_EQ(std::string("accepted"), std::string(b));
+    }
+  }
+}
+
 TEST(vcf_phased_genotypes) {
   std::vector<std::string> s = {"a", "b", "c", "d", "e", "f"};
   std::string path = write_file(
