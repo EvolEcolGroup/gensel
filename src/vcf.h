@@ -63,6 +63,9 @@ class LineReader {
   size_t line_number() const { return lineno_; }
   const std::string& path() const { return path_; }
   bool is_bgzf() const { return is_bgzf_; }
+  // read chunks of at least n bytes from now on (e.g. enough for several
+  // records, whatever their length)
+  void set_min_chunk_bytes(size_t n);
 
  private:
   bool refill_chunk();

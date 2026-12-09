@@ -435,6 +435,7 @@ bool LineReader::refill_chunk() {
   if (n_carry_ > 0) {
     std::memmove(buffer_.data(), buffer_.data() + carry_start_, n_carry_);
   }
+  if (buffer_.size() < chunk_bytes_) buffer_.resize(chunk_bytes_);
   size_t n_data = n_carry_;
   n_carry_ = 0;
   carry_start_ = 0;
@@ -518,6 +519,12 @@ bool LineReader::refill_chunk() {
   return !chunk_starts_.empty();
 }
 
+void LineReader::set_min_chunk_bytes(size_t n) {
+  // (the buffer grows at the next refill: the lines of the current chunk
+  // point into it)
+  if (n > chunk_bytes_) chunk_bytes_ = n;
+}
+
 bool LineReader::ensure_buffered() {
   if (chunk_idx_ < chunk_starts_.size()) return true;
   return refill_chunk();
@@ -590,6 +597,14 @@ VcfFile::VcfFile(const std::string& path, size_t buffer_size, int n_threads)
   if (!found) {
     throw Error(path + ": no #CHROM header line found (is it a VCF file?)");
   }
+  // chunks of at least 16 records per thread (about 4 characters per
+  // genotype), so that the records of a chunk can be decoded in parallel
+  // even with many samples (e.g. 250,000 samples: 1 MB per record), at most
+  // 1 GB
+  const size_t record_bytes = 4 * samples_.size() + 256;
+  const size_t n_records = 16 * static_cast<size_t>(n_threads > 0 ? n_threads : 1);
+  reader_.set_min_chunk_bytes(std::min<size_t>(
+    record_bytes * n_records, static_cast<size_t>(1) << 30));
 }
 
 std::string VcfFile::where(const VcfRecord& rec) const {

@@ -83,9 +83,8 @@ class InputReader {
     bool dropped = false;
   };
 
-  void process_batch_item(size_t k, int n_groups,
-                          std::vector<unsigned char>& tl_col,
-                          AlleleCounts& tl_counts, std::string& tl_err);
+  void process_batch_item(size_t k, int n_groups, AlleleCounts& tl_counts,
+                          std::string& tl_err);
   void commit_site(ChromData& cd, long long pos, std::string_view id,
                    bool dropped, bool stored, const double* n_alt,
                    const double* n_valid, const double* n_missing,
