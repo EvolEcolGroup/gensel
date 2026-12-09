@@ -221,3 +221,95 @@ TEST(count_alleles_by_group) {
   CHECK_EQ(c.n_valid[1], 4.0);
   CHECK_EQ(c.n_missing[1], 1.0);
 }
+
+TEST(vcf_bgzf_parallel_and_errors) {
+  std::vector<std::string> s = {"s1", "s2", "s3", "s4", "s5", "s6"};
+  std::string text = vcf_header(s);
+  const std::vector<std::string> gts = {"0|0", "0|1", "1|0", "1|1", ".|.", "."};
+  for (int i = 0; i < 200; i++) {
+    std::vector<std::string> row_gt(6);
+    for (int j = 0; j < 6; j++) row_gt[j] = gts[(i + j) % gts.size()];
+    text += vcf_row("1", (i + 1) * 100, "rs" + std::to_string(i), "A", "T",
+                    row_gt, (i % 3 == 0) ? "GT:DP" : "GT");
+    if (i % 3 == 0) {
+      // append :DP to the last sample's GT field before '\n'
+      text.pop_back();
+      text += ":99\n";
+    }
+  }
+  std::string plain_path = write_file("bgzf_ref.vcf", text);
+  // Small BGZF blocks (256 B) create dozens of independent blocks so lines
+  // cross block boundaries and OpenMP inflates blocks in parallel.
+  std::string bgzf_path = write_bgzf_file("bgzf_ref.vcf.gz", text, 256);
+
+  for (int nt : {1, 4}) {
+    for (size_t bs : {size_t(1) << 23, size_t(128)}) {
+      VcfFile vp(plain_path);
+      VcfFile vb(bgzf_path, bs, nt);
+      CHECK(!vp.is_bgzf());
+      CHECK(vb.is_bgzf());
+      CHECK_EQ(vb.samples().size(), s.size());
+      std::vector<unsigned char> cp(6), cb(6);
+      int nrec = 0;
+      while (vp.next_record()) {
+        CHECK(vb.next_record());
+        CHECK(vp.chrom() == vb.chrom());
+        CHECK_EQ(vp.pos(), vb.pos());
+        CHECK(vp.id() == vb.id());
+        DecodeInfo ip = vp.decode(all_rows(6), cp.data());
+        DecodeInfo ib = vb.decode(all_rows(6), cb.data());
+        CHECK_EQ(ip.n_unphased, ib.n_unphased);
+        for (size_t j = 0; j < 6; j++) CHECK_EQ(int(cp[j]), int(cb[j]));
+        nrec++;
+      }
+      CHECK(!vb.next_record());
+      CHECK_EQ(nrec, 200);
+    }
+  }
+
+  // Skipped samples with short "." genotypes must not misalign subsequent
+  // selected samples in the fast-skip path.
+  {
+    std::string short_skip = write_file(
+      "short_skip.vcf",
+      vcf_header(s) +
+        vcf_row("1", 10, "r1", "A", "T", {".", ".", "1|0", ".", "0|1", "1|1"}));
+    VcfFile v(short_skip);
+    CHECK(v.next_record());
+    std::vector<int> rows = {-1, -1, 0, -1, 1, 2};
+    unsigned char col[3] = {99, 99, 99};
+    v.decode(rows, col);
+    CHECK_EQ(int(col[0]), int(G_10));
+    CHECK_EQ(int(col[1]), int(G_01));
+    CHECK_EQ(int(col[2]), int(G_11));
+  }
+
+  // Empty BGZF file (EOF marker only)
+  {
+    std::string empty_bgzf = write_bgzf_file("empty.bgzf", "");
+    LineReader r(empty_bgzf, 1024, 4);
+    CHECK(r.is_bgzf());
+    const char* line;
+    size_t len;
+    CHECK(!r.next(line, len));
+  }
+
+  // Corrupted BGZF CRC32
+  {
+    std::string bad_crc = write_bgzf_file("bad_crc.vcf.gz", text, 512);
+    FILE* f = std::fopen(bad_crc.c_str(), "r+b");
+    std::fseek(f, 20, SEEK_SET);
+    int b = std::fgetc(f);
+    std::fseek(f, 20, SEEK_SET);
+    std::fputc(b ^ 0xff, f);
+    std::fclose(f);
+    CHECK_ERROR(VcfFile(bad_crc, 1 << 23, 4), "decompressing BGZF");
+  }
+
+  // Truncated BGZF file
+  {
+    std::string trunc = write_bgzf_file("trunc.vcf.gz", text, 512);
+    std::filesystem::resize_file(trunc, 24);
+    CHECK_ERROR(VcfFile(trunc, 1 << 23, 4), "truncated BGZF");
+  }
+}

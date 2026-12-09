@@ -77,12 +77,24 @@ class InputReader {
   const ReadStats& stats() const { return stats_; }
 
  private:
-  bool advance();
-  bool current_is_snp();
-  void decode_current();
-  void commit(ChromData& cd);
+  struct BatchItem {
+    VcfRecord rec_a;
+    VcfRecord rec_b;
+    bool dropped = false;
+  };
+
+  void process_batch_item(size_t k, int n_groups,
+                          std::vector<unsigned char>& tl_col,
+                          AlleleCounts& tl_counts, std::string& tl_err);
+  void commit_site(ChromData& cd, long long pos, std::string_view id,
+                   bool dropped, bool stored, const double* n_alt,
+                   const double* n_valid, const double* n_missing,
+                   const unsigned char* retained, const unsigned char* core,
+                   const unsigned char* col);
+  void commit_pending(ChromData& cd);
+  void save_pending(size_t k, int n_groups);
   void finish_chromosome(ChromData& cd);
-  void on_unphased(const VcfFile& f, size_t sample);
+  void on_unphased(const VcfFile& f, const VcfRecord& rec, size_t sample);
 
   const Options& opt_;
   const SampleLayout& L_;
@@ -90,18 +102,31 @@ class InputReader {
   VcfFile* ref_;
   const GeneticMap* map_;
   ReadStats stats_;
-  bool have_record_ = false; // the current record is not processed yet
   bool done_ = false;
   std::set<std::string> finished_;
-  // the last site read, committed when the next site has another position
+
+  // the last distinct-position site of the previous batch, committed once the
+  // next site has a strictly greater position (or the chromosome ends)
   struct Pending {
     bool valid = false;
     bool dropped = false;
+    bool stored = false;
     long long pos = 0;
     std::string id;
+    std::vector<double> n_alt, n_valid, n_missing;
+    std::vector<unsigned char> retained, core;
     std::vector<unsigned char> col;
   } pending_;
-  AlleleCounts counts_;
+
+  // reusable scratch buffers for parallel batch decoding
+  std::vector<BatchItem> batch_;
+  std::vector<DecodeInfo> batch_info_a_, batch_info_b_;
+  std::vector<unsigned char> batch_err_src_; // 0 = ok, 1 = vcf, 2 = ref
+  std::vector<std::string> batch_err_;
+  std::vector<double> batch_n_alt_, batch_n_valid_, batch_n_missing_;
+  std::vector<unsigned char> batch_retained_, batch_core_, batch_stored_;
+  std::vector<unsigned char> batch_cols_;
+
   // phasing: 0 undecided, 1 phased (unphased genotypes are an error),
   // 2 unphased
   int mode_ = 0;

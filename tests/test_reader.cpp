@@ -1,6 +1,7 @@
 // Unit tests of the chromosome reader (filters on sites, allele
 // frequencies, phasing, genetic map), of the populations and of the options.
 #include <cmath>
+#include <cstring>
 #include <memory>
 
 #include "genetic_map.h"
@@ -25,9 +26,11 @@ struct Setup {
   GeneticMap map;
   std::unique_ptr<InputReader> reader;
 
-  void start() {
-    vcf.reset(new VcfFile(opt.vcf));
-    if (!opt.vcf_ref.empty()) ref.reset(new VcfFile(opt.vcf_ref));
+  void start(size_t buf_a = 1 << 23, size_t buf_b = 1 << 23) {
+    vcf.reset(new VcfFile(opt.vcf, buf_a, opt.threads));
+    if (!opt.vcf_ref.empty()) {
+      ref.reset(new VcfFile(opt.vcf_ref, buf_b, opt.threads));
+    }
     layout = make_layout(opt, vcf->samples(), ref ? &ref->samples() : nullptr);
     if (!opt.map_file.empty()) map.load(opt.map_file);
     reader.reset(new InputReader(opt, layout, *vcf, ref.get(),
@@ -478,4 +481,229 @@ TEST(layout_xp_with_pops) {
   CHECK_EQ(s.layout.pops[0].rows.size(), 1u);
   CHECK_EQ(s.layout.row_of_sample[1], -1); // s2 (B) is not analysed
   CHECK_EQ(s.layout.nrow, 2);
+}
+
+static void check_chrom_equal(const ChromData& a, const ChromData& b) {
+  CHECK_EQ(a.name, b.name);
+  CHECK_EQ(a.n_groups, b.n_groups);
+  CHECK_EQ(a.nrow, b.nrow);
+  CHECK_EQ(a.n_sites(), b.n_sites());
+  CHECK_EQ(a.ncol, b.ncol);
+  CHECK_EQ(a.ids, b.ids);
+  CHECK(a.pos == b.pos);
+  CHECK(a.id_end == b.id_end);
+  CHECK(a.n_alt == b.n_alt);
+  CHECK(a.n_valid == b.n_valid);
+  CHECK(a.retained == b.retained);
+  CHECK(a.core == b.core);
+  CHECK(a.col == b.col);
+  CHECK(a.gpos == b.gpos);
+  CHECK_EQ(a.geno.size(), b.geno.size());
+  for (size_t i = 0; i < a.geno.size(); i++) {
+    CHECK_EQ(int(a.geno.data()[i]), int(b.geno.data()[i]));
+  }
+}
+
+static void check_stats_equal(const ReadStats& a, const ReadStats& b) {
+  CHECK_EQ(a.records, b.records);
+  CHECK_EQ(a.not_snp, b.not_snp);
+  CHECK_EQ(a.missing, b.missing);
+  CHECK_EQ(a.duplicates, b.duplicates);
+  CHECK_EQ(a.sites, b.sites);
+  CHECK_EQ(a.stored, b.stored);
+  CHECK_EQ(a.chromosomes, b.chromosomes);
+}
+
+TEST(reader_multithreaded_bgzf_and_parity) {
+  std::vector<std::string> samples;
+  for (int i = 0; i < 10; i++) samples.push_back("s" + std::to_string(i));
+  std::string pops = write_file(
+    "mt_pops.txt",
+    "s0\tp1\ns1\tp1\ns2\tp1\ns3\tp1\ns5\tp2\ns6\tp2\ns7\tp2\ns8\tp2\n");
+  std::string text = vcf_header(samples);
+  const std::vector<std::string> gts = {"0|0", "0|1", "1|0", "1|1"};
+  int site_id = 0;
+  for (int chr = 1; chr <= 3; chr++) {
+    std::string cname = std::to_string(chr);
+    for (int i = 0; i < 80; i++) {
+      long pos = (i + 1) * 100;
+      std::vector<std::string> row(10);
+      for (int j = 0; j < 10; j++) {
+        // mix polymorphic and monomorphic sites
+        row[j] = (i % 5 == 0) ? "0|0" : gts[(i + j + chr) % 4];
+      }
+      if (i % 13 == 4) {
+        // non-SNP record
+        text += vcf_row(cname, pos, "indel" + std::to_string(site_id++), "AT",
+                        "A", row);
+        continue;
+      }
+      if (i % 19 == 7) {
+        // missing genotype site
+        row[2] = ".|.";
+      }
+      text += vcf_row(cname, pos, "rs" + std::to_string(site_id++), "A", "T",
+                      row);
+      if (i % 17 == 5) {
+        // duplicate position (will cross chunk boundaries for small buffers)
+        text += vcf_row(cname, pos, "dup" + std::to_string(site_id++), "A",
+                        "G", row);
+      }
+    }
+  }
+  std::string plain_path = write_file("mt_test.vcf", text);
+  std::string gz_path = write_file("mt_test.vcf.gz", text, true);
+  std::string bgzf_path = write_bgzf_file("mt_test.bgz.vcf.gz", text, 512);
+
+  auto run_all = [&](const std::string& path, int threads, size_t bs,
+                     std::vector<std::unique_ptr<ChromData>>& out,
+                     ReadStats& rs) {
+    Setup s;
+    s.opt = ihs_options(path);
+    s.opt.pops_file = pops;
+    s.opt.skip_duplicates = true;
+    s.opt.skip_missing_sites = true;
+    s.opt.threads = threads;
+    s.start(bs);
+    out.clear();
+    while (true) {
+      std::unique_ptr<ChromData> cd(new ChromData());
+      if (!s.reader->next_chromosome(*cd)) break;
+      out.push_back(std::move(cd));
+    }
+    rs = s.reader->stats();
+  };
+
+  std::vector<std::unique_ptr<ChromData>> ref_cds;
+  ReadStats ref_rs;
+  run_all(plain_path, 1, 1 << 23, ref_cds, ref_rs);
+  CHECK_EQ(ref_cds.size(), 3u);
+  CHECK(ref_rs.duplicates > 0);
+  CHECK(ref_rs.missing > 0);
+  CHECK(ref_rs.not_snp > 0);
+
+  for (const std::string& p : {plain_path, gz_path, bgzf_path}) {
+    for (int nt : {1, 4}) {
+      for (size_t bs : {size_t(1) << 23, size_t(512)}) {
+        std::vector<std::unique_ptr<ChromData>> cds;
+        ReadStats rs;
+        run_all(p, nt, bs, cds, rs);
+        CHECK_EQ(cds.size(), ref_cds.size());
+        for (size_t c = 0; c < cds.size(); c++) {
+          check_chrom_equal(*ref_cds[c], *cds[c]);
+        }
+        check_stats_equal(ref_rs, rs);
+      }
+    }
+  }
+}
+
+TEST(reader_multithreaded_two_files_mismatch_buffers) {
+  std::vector<std::string> sa = {"a1", "a2", "a3", "a4"};
+  std::vector<std::string> sb = {"b1", "b2", "b3", "b4", "b5", "b6"};
+  std::string ta = vcf_header(sa), tb = vcf_header(sb);
+  const std::vector<std::string> gts = {"0|0", "0|1", "1|0", "1|1"};
+  for (int chr = 1; chr <= 2; chr++) {
+    std::string cn = std::to_string(chr);
+    for (int i = 0; i < 60; i++) {
+      long pos = (i + 1) * 50;
+      std::vector<std::string> ra(4), rb(6);
+      for (int j = 0; j < 4; j++) ra[j] = gts[(i + j) % 4];
+      for (int j = 0; j < 6; j++) rb[j] = gts[(i + j + 1) % 4];
+      ta += vcf_row(cn, pos, "s" + std::to_string(i), "A", "C", ra);
+      tb += vcf_row(cn, pos, "s" + std::to_string(i), "A", "C", rb);
+    }
+  }
+  std::string pa = write_bgzf_file("xp_mt_a.vcf.gz", ta, 384);
+  std::string pb = write_bgzf_file("xp_mt_b.vcf.gz", tb, 640);
+
+  Setup s1, s4;
+  s1.opt = ihs_options(pa);
+  s1.opt.stat = Stat::XPEHH;
+  s1.opt.vcf_ref = pb;
+  s1.opt.threads = 1;
+  s1.start(1 << 23, 1 << 23);
+
+  s4.opt = s1.opt;
+  s4.opt.threads = 4;
+  // Deliberately mismatched small buffer sizes so ref_ and vcf_ exhaust their
+  // chunks at different points mid-batch.
+  s4.start(512, 777);
+
+  ChromData c1, c4;
+  int nchr = 0;
+  while (s1.reader->next_chromosome(c1)) {
+    CHECK(s4.reader->next_chromosome(c4));
+    check_chrom_equal(c1, c4);
+    nchr++;
+  }
+  CHECK(!s4.reader->next_chromosome(c4));
+  CHECK_EQ(nchr, 2);
+  check_stats_equal(s1.reader->stats(), s4.reader->stats());
+}
+
+TEST(reader_multithreaded_error_order) {
+  std::string h = vcf_header(S4);
+  // 1) Multiple malformed records in one parallel batch -> report the FIRST
+  {
+    std::string text = h;
+    for (int i = 0; i < 60; i++) {
+      std::vector<std::string> row = {"0|1", "0|0", "1|1", "0|0"};
+      if (i == 20 || i == 45) row[1] = "0|2";
+      text += vcf_row("1", (i + 1) * 100, "r" + std::to_string(i), "A", "T",
+                      row);
+    }
+    Setup s;
+    s.opt = ihs_options(write_file("mt_err1.vcf", text));
+    s.opt.threads = 4;
+    s.start();
+    ChromData cd;
+    CHECK_ERROR(s.reader->next_chromosome(cd), "1:2100 (r20)");
+  }
+  // 2) Decode error on site 20 before unsorted position on site 30 -> report
+  //    site 20's decode error, matching serial semantics
+  {
+    std::string text = h;
+    for (int i = 0; i < 40; i++) {
+      std::vector<std::string> row = {"0|1", "0|0", "1|1", "0|0"};
+      long pos = (i == 30) ? 500 : (i + 1) * 100;
+      if (i == 20) row[0] = "0|2";
+      text += vcf_row("1", pos, "r" + std::to_string(i), "A", "T", row);
+    }
+    Setup s;
+    s.opt = ihs_options(write_file("mt_err2.vcf", text));
+    s.opt.threads = 4;
+    s.start();
+    ChromData cd;
+    CHECK_ERROR(s.reader->next_chromosome(cd), "invalid allele");
+  }
+  // 3) Multiple unphased sites in one batch -> first site in file order
+  {
+    std::string text = h;
+    for (int i = 0; i < 60; i++) {
+      std::vector<std::string> row = {"0|1", "0|0", "1|1", "0|0"};
+      if (i == 25) row[2] = "0/1";
+      if (i == 50) row[0] = "1/0";
+      text += vcf_row("1", (i + 1) * 100, "r" + std::to_string(i), "A", "T",
+                      row);
+    }
+    std::string path = write_file("mt_err3.vcf", text);
+    Setup s;
+    s.opt = ihs_options(path);
+    s.opt.threads = 4;
+    s.start();
+    ChromData cd;
+    CHECK(s.reader->next_chromosome(cd));
+    CHECK(s.reader->unphased_seen());
+    CHECK(s.reader->unphased_where().find("s3 at 1:2600 (r25)") !=
+          std::string::npos);
+    // And for iHH12, unphased error at site 25 takes precedence over decode
+    // error at site 40
+    Setup h12;
+    h12.opt = ihs_options(path);
+    h12.opt.stat = Stat::IHH12;
+    h12.opt.threads = 4;
+    h12.start();
+    CHECK_ERROR(h12.reader->next_chromosome(cd), "1:2600 (r25)");
+  }
 }

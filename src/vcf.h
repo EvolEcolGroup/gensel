@@ -1,14 +1,17 @@
-// Streaming reader of VCF files (plain or gzipped/bgzipped).
+// Streaming reader of VCF files (plain, gzipped, or bgzipped with parallel
+// BGZF block decompression).
 //
-// The parsing of records and genotypes is adapted from the fast VCF parser of
-// tidypopgen (src/vcf_parser_fast.cpp, https://github.com/EvolEcolGroup/
-// tidypopgen, GPL-3, by the same research group). Unlike tidypopgen, it does
-// not write a backing file: each record is decoded straight into a column of
-// bytes in memory, for the selected samples only.
+// The line reader (including parallel BGZF decompression) and the parsing of
+// records and genotypes are adapted from tidypopgen (src/line_reader.h and
+// src/vcf_parser_fast.cpp, https://github.com/EvolEcolGroup/tidypopgen,
+// GPL-3, by the same research group). Unlike tidypopgen, it does not write a
+// backing file: each record is decoded straight into a column of bytes in
+// memory, for the selected samples only.
 #ifndef GENSEL_VCF_H
 #define GENSEL_VCF_H
 
 #include <cstddef>
+#include <cstdio>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -27,30 +30,61 @@ enum GenotypeByte : unsigned char {
   G_10 = 4       // 1|0
 };
 
-// Reads lines from a plain or gzipped file (zlib reads both).
+// Reads lines from a plain, gzipped, or bgzipped file. BGZF files are read a
+// batch of independent 64 KB blocks at a time and decompressed in parallel
+// with OpenMP; plain files use fread(); other gzipped files use gzread().
 class LineReader {
  public:
-  // buffer_size: size of the blocks read from the file (small values are
-  // only useful to test lines that span several blocks)
-  explicit LineReader(const std::string& path, size_t buffer_size = 1 << 22);
+  // buffer_size: target chunk size in bytes (small values are useful to test
+  // lines that span several blocks); n_threads: threads for parallel BGZF
+  // decompression.
+  explicit LineReader(const std::string& path, size_t buffer_size = 1 << 23,
+                      int n_threads = 1);
   ~LineReader();
   LineReader(const LineReader&) = delete;
   LineReader& operator=(const LineReader&) = delete;
+
   // the next line, without its end of line ("\n" or "\r\n"), NUL-terminated
-  // and valid until the next call; false at the end of the file
+  // and valid until the next chunk is read; false at the end of the file
   bool next(const char*& line, size_t& len);
+
+  // chunk-level access: lines popped via next_buffered() remain valid until
+  // ensure_buffered() triggers a refill (when buffered() == 0).
+  size_t buffered() const { return chunk_starts_.size() - chunk_idx_; }
+  bool ensure_buffered();
+  bool next_buffered(const char*& line, size_t& len, size_t& lineno);
+  // put back the last line returned from the current chunk
+  void unget();
+
   size_t line_number() const { return lineno_; }
   const std::string& path() const { return path_; }
+  bool is_bgzf() const { return is_bgzf_; }
 
  private:
-  bool fill();
+  bool refill_chunk();
+  bool read_bgzf_block(std::vector<unsigned char>& block);
+  size_t read_bgzf(size_t n_data, size_t min_bytes);
+  size_t read_bytes(char* dest, size_t n);
+
   std::string path_;
-  gzFile f_ = nullptr;
-  std::vector<char> buf_;
-  size_t start_ = 0, end_ = 0;
-  bool eof_ = false;
-  std::string carry_;
+  std::FILE* fp_ = nullptr;
+  gzFile gz_ = nullptr;
+  bool is_bgzf_ = false;
+  int n_threads_ = 1;
+  size_t chunk_bytes_ = 0;
+  std::vector<char> buffer_;
+  size_t carry_start_ = 0;
+  size_t n_carry_ = 0;
+  bool at_eof_ = false;
+  // current chunk of NUL-terminated lines inside buffer_
+  std::vector<const char*> chunk_starts_;
+  std::vector<size_t> chunk_lens_;
+  size_t chunk_idx_ = 0;
+  size_t chunk_first_lineno_ = 1;
   size_t lineno_ = 0;
+  // BGZF blocks of the current batch (compressed) and uncompressed offsets
+  std::vector<std::vector<unsigned char>> blocks_;
+  std::vector<size_t> block_offset_;
 };
 
 // The result of decoding the genotypes of a record.
@@ -59,27 +93,55 @@ struct DecodeInfo {
   size_t first_unphased = 0;  // sample index of the first of them
 };
 
-// A VCF file: its header (sample names), then one record at a time.
+// A parsed VCF record (non-owning views into LineReader's current chunk).
+struct VcfRecord {
+  const char* line = nullptr;
+  size_t len = 0;
+  size_t lineno = 0;
+  std::string_view chrom, id, ref, alt, format;
+  long long pos = 0;
+  const char* genotypes = nullptr; // start of the first sample field
+  // a biallelic SNP: REF a single base, ALT a single base or "."
+  // (monomorphic site)
+  bool is_biallelic_snp() const;
+};
+
+// A VCF file: its header (sample names), then records one at a time or in
+// buffered chunks for parallel decoding.
 class VcfFile {
  public:
-  explicit VcfFile(const std::string& path, size_t buffer_size = 1 << 22);
+  explicit VcfFile(const std::string& path, size_t buffer_size = 1 << 23,
+                   int n_threads = 1);
   const std::vector<std::string>& samples() const { return samples_; }
   const std::string& path() const { return reader_.path(); }
+  bool is_bgzf() const { return reader_.is_bgzf(); }
 
   // read the next record; false at the end of the file
   bool next_record();
 
-  // fields of the current record
-  std::string_view chrom() const { return chrom_; }
-  long long pos() const { return pos_; }
-  std::string_view id() const { return id_; }
-  std::string_view ref() const { return ref_; }
-  std::string_view alt() const { return alt_; }
-  // a biallelic SNP: REF a single base, ALT a single base or "."
-  // (monomorphic site)
-  bool is_biallelic_snp() const;
+  // Chunk-buffered record access (for batch parallel decoding):
+  // Ensure at least one non-empty, non-comment line is buffered (may refill
+  // the internal buffer, invalidating previous VcfRecord pointers). Returns
+  // false at end of file.
+  bool ensure_record();
+  // Read the next record from the already-buffered chunk without refilling.
+  // Returns false if no non-empty, non-comment lines remain in the current
+  // buffer (or if err_msg is non-empty on a malformed record).
+  bool next_buffered_record(VcfRecord& rec, std::string& err_msg);
+  // Put back the last line popped by next_buffered_record() into the current
+  // buffer (e.g. at a chromosome boundary).
+  void unget_buffered() { reader_.unget(); }
+
+  // fields of the current record (populated by next_record())
+  std::string_view chrom() const { return cur_.chrom; }
+  long long pos() const { return cur_.pos; }
+  std::string_view id() const { return cur_.id; }
+  std::string_view ref() const { return cur_.ref; }
+  std::string_view alt() const { return cur_.alt; }
+  bool is_biallelic_snp() const { return cur_.is_biallelic_snp(); }
   // "file, line n (chr:pos)", for messages
-  std::string where() const;
+  std::string where() const { return where(cur_); }
+  std::string where(const VcfRecord& rec) const;
 
   // decode the genotypes of the current record into col: the genotype of
   // sample i is written to col[row_of_sample[i]] if row_of_sample[i] >= 0
@@ -89,16 +151,20 @@ class VcfFile {
   DecodeInfo decode(const std::vector<int>& row_of_sample,
                     unsigned char* col) const;
 
+  // Thread-safe genotype decoder for a parsed VcfRecord (does not throw;
+  // returns false and fills err_msg on error).
+  bool decode_record(const VcfRecord& rec,
+                     const std::vector<int>& row_of_sample,
+                     unsigned char* col,
+                     DecodeInfo& info,
+                     std::string& err_msg) const;
+
  private:
-  [[noreturn]] void fail(const std::string& msg) const;
+  bool parse_record(const char* line, size_t len, size_t lineno,
+                    VcfRecord& rec, std::string& err_msg) const;
   LineReader reader_;
   std::vector<std::string> samples_;
-  // current record
-  const char* line_ = nullptr;
-  size_t len_ = 0;
-  std::string_view chrom_, id_, ref_, alt_, format_;
-  long long pos_ = 0;
-  const char* genotypes_ = nullptr; // start of the first sample field
+  VcfRecord cur_;
 };
 
 // counts of the alleles in a column of genotype bytes, for each group of

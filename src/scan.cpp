@@ -246,9 +246,11 @@ void Analysis::run() {
   log_.line("started: " + now_string());
   log_.line("");
 
-  VcfFile vcf(opt_.vcf);
+  VcfFile vcf(opt_.vcf, 1 << 23, opt_.threads);
   std::unique_ptr<VcfFile> ref;
-  if (!opt_.vcf_ref.empty()) ref.reset(new VcfFile(opt_.vcf_ref));
+  if (!opt_.vcf_ref.empty()) {
+    ref.reset(new VcfFile(opt_.vcf_ref, 1 << 23, opt_.threads));
+  }
   L_ = make_layout(opt_, vcf.samples(), ref ? &ref->samples() : nullptr);
 
   log_.line("statistic: " + stat_name(opt_.stat));
