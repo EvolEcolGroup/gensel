@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.17)
 set(CMAKE_CXX_FLAGS_RELEASE "-O2 -DNDEBUG" CACHE STRING
     "Flags used by the C++ compiler during release builds")
 
-project(gensel VERSION 0.1.0 LANGUAGES CXX)
+project(gensel VERSION 0.1.0 LANGUAGES C CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -82,25 +82,47 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(gensel_lib PRIVATE -Wall -Wextra)
 endif()
 
-# libdeflate (https://github.com/ebiggers/libdeflate, packaged as
-# libdeflate-dev or libdeflate on most systems; htslib uses it too)
-# decompresses the blocks of bgzipped files about twice as fast as zlib, and
-# checks their CRC32 about three times as fast; without it, zlib does both.
+# libdeflate (https://github.com/ebiggers/libdeflate) decompresses the blocks
+# of bgzipped files several times as fast as zlib, and checks their CRC32
+# about three times as fast; without it, zlib does both. Version 1.27 is
+# included as a git submodule (external/libdeflate: only its decompression
+# and CRC32 code is compiled); without the submodule, the system's libdeflate
+# is used if it is found (packaged as libdeflate-dev or libdeflate), although
+# older versions (e.g. 1.23) copy the short repeats of VCF files ("0|0<tab>")
+# byte by byte, which makes gensel ihs on a whole chromosome about 40% slower.
 option(GENSEL_LIBDEFLATE
-  "Decompress BGZF blocks with libdeflate, if it is found" ON)
+  "Decompress BGZF blocks with libdeflate (bundled, else the system's)" ON)
+set(GENSEL_LIBDEFLATE_DIR "${PROJECT_SOURCE_DIR}/external/libdeflate" CACHE PATH
+  "Source directory of libdeflate (a release, with lib/ and libdeflate.h)")
 set(GENSEL_HAVE_LIBDEFLATE OFF)
 if(GENSEL_LIBDEFLATE)
-  find_path(LIBDEFLATE_INCLUDE_DIR libdeflate.h)
-  find_library(LIBDEFLATE_LIBRARY NAMES deflate libdeflate)
-  if(LIBDEFLATE_INCLUDE_DIR AND LIBDEFLATE_LIBRARY)
+  if(EXISTS "${GENSEL_LIBDEFLATE_DIR}/lib/deflate_decompress.c")
+    set(LD "${GENSEL_LIBDEFLATE_DIR}")
+    add_library(gensel_libdeflate STATIC
+      "${LD}/lib/deflate_decompress.c" "${LD}/lib/crc32.c" "${LD}/lib/utils.c"
+      "${LD}/lib/x86/cpu_features.c" "${LD}/lib/arm/cpu_features.c")
+    set_target_properties(gensel_libdeflate PROPERTIES
+      C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(gensel_libdeflate PUBLIC "${LD}")
+    target_link_libraries(gensel_lib PUBLIC gensel_libdeflate)
     set(GENSEL_HAVE_LIBDEFLATE ON)
-    target_include_directories(gensel_lib PRIVATE "${LIBDEFLATE_INCLUDE_DIR}")
-    target_link_libraries(gensel_lib PUBLIC "${LIBDEFLATE_LIBRARY}")
+    set(GENSEL_LIBDEFLATE_WHICH "bundled, ${LD}")
+  else()
+    find_path(LIBDEFLATE_INCLUDE_DIR libdeflate.h)
+    find_library(LIBDEFLATE_LIBRARY NAMES deflate libdeflate)
+    if(LIBDEFLATE_INCLUDE_DIR AND LIBDEFLATE_LIBRARY)
+      target_include_directories(gensel_lib PRIVATE "${LIBDEFLATE_INCLUDE_DIR}")
+      target_link_libraries(gensel_lib PUBLIC "${LIBDEFLATE_LIBRARY}")
+      set(GENSEL_HAVE_LIBDEFLATE ON)
+      set(GENSEL_LIBDEFLATE_WHICH "system, ${LIBDEFLATE_LIBRARY}")
+    endif()
+  endif()
+  if(GENSEL_HAVE_LIBDEFLATE)
     target_compile_definitions(gensel_lib PRIVATE GENSEL_HAVE_LIBDEFLATE=1)
   endif()
 endif()
 if(GENSEL_HAVE_LIBDEFLATE)
-  message(STATUS "BGZF blocks: libdeflate (${LIBDEFLATE_LIBRARY})")
+  message(STATUS "BGZF blocks: libdeflate (${GENSEL_LIBDEFLATE_WHICH})")
 else()
   message(STATUS "BGZF blocks: zlib (libdeflate not found or not used)")
 endif()

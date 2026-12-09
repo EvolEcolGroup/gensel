@@ -8,6 +8,10 @@
 
 #include "util.h"
 
+#ifdef GENSEL_HAVE_LIBDEFLATE
+#include <libdeflate.h> // LIBDEFLATE_VERSION_STRING
+#endif
+
 #ifndef GENSEL_VERSION
 #define GENSEL_VERSION "unknown"
 #endif
@@ -34,7 +38,8 @@ std::string version_string() {
   return std::string("gensel ") + GENSEL_VERSION +
          " (tidygensel core " + GENSEL_CORE_VERSION +
 #ifdef GENSEL_HAVE_LIBDEFLATE
-         "; BGZF blocks decompressed with libdeflate)";
+         "; BGZF blocks decompressed with libdeflate " +
+         LIBDEFLATE_VERSION_STRING + ")";
 #else
          "; BGZF blocks decompressed with zlib)";
 #endif
