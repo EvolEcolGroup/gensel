@@ -83,9 +83,8 @@ class InputReader {
     bool dropped = false;
   };
 
-  void process_batch_item(size_t k, int n_groups,
-                          std::vector<unsigned char>& tl_col,
-                          AlleleCounts& tl_counts, std::string& tl_err);
+  void process_batch_item(size_t k, int n_groups, AlleleCounts& tl_counts,
+                          std::string& tl_err);
   void commit_site(ChromData& cd, long long pos, std::string_view id,
                    bool dropped, bool stored, const double* n_alt,
                    const double* n_valid, const double* n_missing,
@@ -93,6 +92,12 @@ class InputReader {
                    const unsigned char* col);
   void commit_pending(ChromData& cd);
   void save_pending(size_t k, int n_groups);
+  // the genotypes of the sites a batch stores are copied into the chromosome
+  // after the batch is committed, in parallel (while defer_copies_): where
+  // each column goes in cd.geno, and where it is in batch_cols_
+  bool defer_copies_ = false;
+  std::vector<std::pair<size_t, const unsigned char*>> copies_;
+  void copy_columns(ChromData& cd);
   void finish_chromosome(ChromData& cd);
   void on_unphased(const VcfFile& f, const VcfRecord& rec, size_t sample);
 
@@ -126,6 +131,11 @@ class InputReader {
   std::vector<double> batch_n_alt_, batch_n_valid_, batch_n_missing_;
   std::vector<unsigned char> batch_retained_, batch_core_, batch_stored_;
   std::vector<unsigned char> batch_cols_;
+
+  // consecutive_rows() of the samples of each file, and the runs of rows of
+  // each group (computed once)
+  int first_row_a_ = -1, first_row_b_ = -1;
+  std::vector<GroupRun> group_runs_;
 
   // phasing: 0 undecided, 1 phased (unphased genotypes are an error),
   // 2 unphased

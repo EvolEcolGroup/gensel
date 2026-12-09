@@ -2,3 +2,6 @@
 	path = external/tidygensel
 	url = https://github.com/EvolEcolGroup/tidygensel.git
 	branch = main
+[submodule "external/libdeflate"]
+	path = external/libdeflate
+	url = https://github.com/ebiggers/libdeflate.git

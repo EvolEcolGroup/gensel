@@ -26,6 +26,9 @@ InputReader::InputReader(const Options& opt, const SampleLayout& layout,
                          VcfFile& vcf, VcfFile* ref, const GeneticMap* map)
     : opt_(opt), L_(layout), vcf_(vcf), ref_(ref), map_(map) {
   pending_.col.assign(static_cast<size_t>(L_.nrow), G_MISSING);
+  first_row_a_ = consecutive_rows(L_.row_of_sample);
+  if (ref_ != nullptr) first_row_b_ = consecutive_rows(L_.row_of_sample_ref);
+  group_runs_ = group_runs(L_.row_group);
   // iHH12 needs phased data; --unphased accepts any
   if (opt_.stat == Stat::IHH12) {
     mode_ = 1;
@@ -61,22 +64,25 @@ void InputReader::on_unphased(const VcfFile& f, const VcfRecord& rec,
 }
 
 void InputReader::process_batch_item(size_t k, int n_groups,
-                                     std::vector<unsigned char>& tl_col,
                                      AlleleCounts& tl_counts,
                                      std::string& tl_err) {
   const BatchItem& item = batch_[k];
   const size_t nrow = static_cast<size_t>(L_.nrow);
   batch_err_src_[k] = 0;
   batch_stored_[k] = 0;
+  // the genotypes are decoded straight into the column of the item in the
+  // batch (kept only if the site is stored)
+  unsigned char* col = (nrow > 0) ? &batch_cols_[k * nrow] : nullptr;
 
-  if (!vcf_.decode_record(item.rec_a, L_.row_of_sample, tl_col.data(),
+  if (!vcf_.decode_record(item.rec_a, L_.row_of_sample, first_row_a_, col,
                           batch_info_a_[k], tl_err)) {
     batch_err_src_[k] = 1;
     batch_err_[k] = tl_err;
     return;
   }
   if (ref_ != nullptr) {
-    if (!ref_->decode_record(item.rec_b, L_.row_of_sample_ref, tl_col.data(),
+    if (!ref_->decode_record(item.rec_b, L_.row_of_sample_ref, first_row_b_,
+                             col,
                              batch_info_b_[k], tl_err)) {
       batch_err_src_[k] = 2;
       batch_err_[k] = tl_err;
@@ -85,7 +91,7 @@ void InputReader::process_batch_item(size_t k, int n_groups,
   }
   if (item.dropped) return;
 
-  count_alleles(tl_col.data(), L_.row_group, n_groups, tl_counts);
+  count_alleles(col, group_runs_, n_groups, tl_counts);
   const size_t base = k * static_cast<size_t>(n_groups);
   bool any_missing = false;
   for (int g = 0; g < n_groups; g++) {
@@ -110,9 +116,6 @@ void InputReader::process_batch_item(size_t k, int n_groups,
     stored |= role.retained;
   }
   batch_stored_[k] = stored ? 1 : 0;
-  if (stored && nrow > 0) {
-    std::memcpy(&batch_cols_[k * nrow], tl_col.data(), nrow);
-  }
 }
 
 void InputReader::commit_site(ChromData& cd, long long pos,
@@ -151,7 +154,13 @@ void InputReader::commit_site(ChromData& cd, long long pos,
   cd.id_end.push_back(cd.ids.size());
   if (stored) {
     if (cd.nrow > 0) {
-      std::memcpy(cd.geno.append(cd.nrow), col, cd.nrow);
+      if (defer_copies_) {
+        // (cd.geno may move before the copy: its offset)
+        copies_.emplace_back(cd.geno.size(), col);
+        cd.geno.append(cd.nrow);
+      } else {
+        std::memcpy(cd.geno.append(cd.nrow), col, cd.nrow);
+      }
     }
     cd.col.push_back(static_cast<int>(cd.ncol++));
     stats_.stored++;
@@ -159,6 +168,27 @@ void InputReader::commit_site(ChromData& cd, long long pos,
     cd.col.push_back(-1);
   }
   stats_.sites++;
+}
+
+void InputReader::copy_columns(ChromData& cd) {
+  const size_t n = copies_.size();
+  const size_t nrow = cd.nrow;
+  unsigned char* geno = cd.geno.data();
+#ifdef _OPENMP
+  // (the new pages of cd.geno are first written here, also in parallel)
+  if (opt_.threads > 1 && n * nrow >= (static_cast<size_t>(1) << 20)) {
+#pragma omp parallel for num_threads(opt_.threads) schedule(static)
+    for (long i = 0; i < static_cast<long>(n); i++) {
+      std::memcpy(geno + copies_[i].first, copies_[i].second, nrow);
+    }
+    copies_.clear();
+    return;
+  }
+#endif
+  for (size_t i = 0; i < n; i++) {
+    std::memcpy(geno + copies_[i].first, copies_[i].second, nrow);
+  }
+  copies_.clear();
 }
 
 void InputReader::commit_pending(ChromData& cd) {
@@ -233,6 +263,9 @@ void InputReader::finish_chromosome(ChromData& cd) {
 
 bool InputReader::next_chromosome(ChromData& cd) {
   cd.clear();
+  // (after an error in the previous call)
+  defer_copies_ = false;
+  copies_.clear();
   cd.n_groups = static_cast<int>(L_.pops.size());
   cd.nrow = static_cast<size_t>(L_.nrow);
   if (done_) return false;
@@ -240,10 +273,11 @@ bool InputReader::next_chromosome(ChromData& cd) {
   const int G = cd.n_groups;
   const size_t nrow = cd.nrow;
   // Cap temporary batch genotype storage to ~16 MB while keeping enough
-  // sites per batch for parallel decoding.
+  // sites per batch for parallel decoding (at least 16 per thread).
   const size_t max_batch = std::max<size_t>(
-    64, std::min<size_t>(4096, (static_cast<size_t>(16) << 20) /
-                                 std::max<size_t>(1, nrow)));
+    std::max<size_t>(64, 16 * static_cast<size_t>(std::max(1, opt_.threads))),
+    std::min<size_t>(4096, (static_cast<size_t>(16) << 20) /
+                             std::max<size_t>(1, nrow)));
 
   bool started = false;
   while (true) {
@@ -400,31 +434,33 @@ bool InputReader::next_chromosome(ChromData& cd) {
       if (batch_cols_.size() < Knrow) batch_cols_.resize(Knrow);
 
 #ifdef _OPENMP
-      if (opt_.threads > 1 && K >= 16) {
+      if (opt_.threads > 1 && K >= 2) {
+        // (records of many samples come a few per batch: smaller pieces)
+        const int piece = static_cast<int>(std::max<size_t>(
+          1, std::min<size_t>(16, K / (4 * static_cast<size_t>(opt_.threads)))));
 #pragma omp parallel num_threads(opt_.threads)
         {
-          std::vector<unsigned char> tl_col(nrow);
           AlleleCounts tl_counts;
           std::string tl_err;
-#pragma omp for schedule(dynamic, 16)
+#pragma omp for schedule(dynamic, piece)
           for (long idx = 0; idx < static_cast<long>(K); idx++) {
-            process_batch_item(static_cast<size_t>(idx), G, tl_col, tl_counts,
-                               tl_err);
+            process_batch_item(static_cast<size_t>(idx), G, tl_counts, tl_err);
           }
         }
       } else
 #endif
       {
-        std::vector<unsigned char> tl_col(nrow);
         AlleleCounts tl_counts;
         std::string tl_err;
         for (size_t k = 0; k < K; k++) {
-          process_batch_item(k, G, tl_col, tl_counts, tl_err);
+          process_batch_item(k, G, tl_counts, tl_err);
         }
       }
 
       // Phase 3 (serial): check errors and unphased genotypes in exact file
-      // order, and commit sites to ChromData.
+      // order, and commit sites to ChromData (their genotypes are copied
+      // after the loop, in parallel).
+      defer_copies_ = true;
       for (size_t k = 0; k < K; k++) {
         const BatchItem& item = batch_[k];
         if (batch_err_src_[k] == 1) {
@@ -456,6 +492,8 @@ bool InputReader::next_chromosome(ChromData& cd) {
           save_pending(k, G);
         }
       }
+      defer_copies_ = false;
+      copy_columns(cd);
     }
 
     if (!phase1_error.empty()) {

@@ -32,8 +32,10 @@ version of tidygensel that made the expected results.
 
 ## Installation
 
-`gensel` needs a C++17 compiler, CMake (3.17 or later), zlib and,
-optionally, OpenMP (for `--threads`).
+`gensel` needs a C and C++17 compiler, CMake (3.17 or later), zlib and,
+optionally, OpenMP (for `--threads`). libdeflate 1.27, which decompresses
+bgzipped files several times as fast as zlib, is included as a git
+submodule (`external/libdeflate`).
 
 ```sh
 git clone --recurse-submodules https://github.com/EvolEcolGroup/gensel.git
@@ -47,7 +49,9 @@ cmake --install build --prefix ~/.local   # installs bin/gensel
 
 If the repository was cloned without `--recurse-submodules`, run
 `git submodule update --init` first: the kernel and the results layer are
-compiled from `external/tidygensel/src/ehh_core.cpp` and `ehh_results.cpp`.
+compiled from `external/tidygensel/src/ehh_core.cpp` and `ehh_results.cpp`
+(without `external/libdeflate`, gensel uses the system's libdeflate if it
+finds it, else zlib; the first line of the log says which).
 
 Useful options of `cmake -S . -B build`:
 
@@ -55,6 +59,7 @@ Useful options of `cmake -S . -B build`:
 |--------|---------|
 | `-DCMAKE_BUILD_TYPE=Release` | the default (`-O2`); `RelWithDebInfo` or `Debug` for debugging |
 | `-DGENSEL_CORE_DIR=<dir>` | use the shared code (`ehh_core.*` and `ehh_results.*`) of another directory (e.g. the `src` of a working copy of tidygensel) |
+| `-DGENSEL_LIBDEFLATE=OFF` | decompress with zlib instead of libdeflate |
 | `-DGENSEL_JCC_MITIGATION=OFF` | do not pass `-Wa,-mbranches-within-32B-boundaries` to the assembler (on by default on x86-64 when supported: it avoids slowdowns of the kernel's hot loops on Intel CPUs affected by the JCC erratum) |
 | `-DGENSEL_E2E_TESTS=ON` | also compare with tidygensel through R (see [Tests](#tests)) |
 

@@ -3,6 +3,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <new>
 
 namespace gensel {
@@ -45,11 +46,37 @@ bool parse_double(std::string_view s, double& x) {
       return false;
     }
   }
+#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
+  // from_chars (correctly rounded, as strtod, but faster and without a copy)
+  {
+    const char* b = s.data();
+    const char* e = s.data() + s.size();
+    if (*b == '+' && e - b > 1 && b[1] != '-' && b[1] != '+') b++;
+    double v;
+    auto res = std::from_chars(b, e, v, std::chars_format::general);
+    if (res.ec == std::errc() && res.ptr == e) {
+      x = v;
+      return std::isfinite(x);
+    }
+    // (out of range, e.g. underflow: as strtod, below)
+    if (res.ec != std::errc::result_out_of_range) return false;
+  }
+#endif
   // strtod needs a NUL-terminated string
-  std::string tmp(s);
+  char buf[64];
+  std::string tmp;
+  const char* c;
+  if (s.size() < sizeof(buf)) {
+    std::memcpy(buf, s.data(), s.size());
+    buf[s.size()] = '\0';
+    c = buf;
+  } else {
+    tmp.assign(s);
+    c = tmp.c_str();
+  }
   char* end = nullptr;
-  x = std::strtod(tmp.c_str(), &end);
-  if (end != tmp.c_str() + tmp.size()) return false;
+  x = std::strtod(c, &end);
+  if (end != c + s.size()) return false;
   return std::isfinite(x);
 }
 
