@@ -185,6 +185,14 @@ LineReader::~LineReader() {
 #endif
 }
 
+// bytes kept after each BGZF block read (block.size() is its size plus
+// kBlockPad): libdeflate decodes the last ~24 bytes of its input on a slow
+// path, and in VCF files these can hold a quarter of the block (long repeats
+// of "0|0<tab>"), so it is given the CRC, the size and these bytes as well
+// (it stops at the end of the deflate stream, and the CRC and size are
+// checked)
+static constexpr size_t kBlockPad = 64;
+
 bool LineReader::read_bgzf_block(std::vector<unsigned char>& block) {
   unsigned char header[18];
   size_t n_read = std::fread(header, 1, sizeof(header), fp_);
@@ -203,7 +211,7 @@ bool LineReader::read_bgzf_block(std::vector<unsigned char>& block) {
     throw Error("error reading " + path_ +
                 ": not a valid BGZF file (as made by bgzip)");
   }
-  block.resize(block_size);
+  block.resize(block_size + kBlockPad);
   std::memcpy(block.data(), header, sizeof(header));
   if (std::fread(block.data() + sizeof(header), 1,
                  block_size - sizeof(header), fp_) !=
@@ -227,7 +235,8 @@ size_t LineReader::read_bgzf(size_t n_data, size_t min_bytes) {
       break;
     }
     const std::vector<unsigned char>& block = blocks_[n_blocks];
-    size_t block_output_size = read_le(&block[block.size() - 4], 4);
+    const size_t block_size = block.size() - kBlockPad;
+    size_t block_output_size = read_le(&block[block_size - 4], 4);
     if (block_output_size > 65536) {
       throw Error("error decompressing BGZF file " + path_ +
                   " (corrupted block?)");
@@ -280,6 +289,7 @@ size_t LineReader::read_bgzf(size_t n_data, size_t min_bytes) {
   }
   auto inflate_one = [&](libdeflate_decompressor* d, size_t i) {
     const std::vector<unsigned char>& block = blocks_[i];
+    const size_t block_size = block.size() - kBlockPad;
     const size_t out_size = block_offset_[i + 1] - block_offset_[i];
     unsigned char* this_out =
       (out_size > 0) ? reinterpret_cast<unsigned char*>(out + block_offset_[i])
@@ -289,7 +299,7 @@ size_t LineReader::read_bgzf(size_t n_data, size_t min_bytes) {
     size_t n_out = 0;
     if (out_size > 0 &&
         (libdeflate_deflate_decompress(d, block.data() + 18,
-                                       block.size() - 26, this_out, out_size,
+                                       block.size() - 18, this_out, out_size,
                                        &n_out) != LIBDEFLATE_SUCCESS ||
          n_out != out_size)) {
       block_ok[i] = 0;
@@ -297,7 +307,7 @@ size_t LineReader::read_bgzf(size_t n_data, size_t min_bytes) {
     }
     const uint32_t crc =
       (out_size > 0) ? libdeflate_crc32(0, this_out, out_size) : 0;
-    if (crc != read_le(&block[block.size() - 8], 4)) {
+    if (crc != read_le(&block[block_size - 8], 4)) {
       block_ok[i] = 0;
       return;
     }
@@ -323,6 +333,7 @@ size_t LineReader::read_bgzf(size_t n_data, size_t min_bytes) {
 #else
   auto inflate_one = [&](z_stream& zs, bool zs_ok, size_t i) {
     const std::vector<unsigned char>& block = blocks_[i];
+    const size_t block_size = block.size() - kBlockPad;
     size_t out_size = block_offset_[i + 1] - block_offset_[i];
     Bytef* this_out =
       (out_size > 0) ? reinterpret_cast<Bytef*>(out + block_offset_[i]) : nullptr;
@@ -332,7 +343,7 @@ size_t LineReader::read_bgzf(size_t n_data, size_t min_bytes) {
         return;
       }
       zs.next_in = const_cast<Bytef*>(block.data() + 18);
-      zs.avail_in = static_cast<uInt>(block.size() - 26);
+      zs.avail_in = static_cast<uInt>(block_size - 26);
       zs.next_out = this_out;
       zs.avail_out = static_cast<uInt>(out_size);
       if (inflate(&zs, Z_FINISH) != Z_STREAM_END || zs.avail_out != 0) {
@@ -342,7 +353,7 @@ size_t LineReader::read_bgzf(size_t n_data, size_t min_bytes) {
     }
     uLong crc =
       (out_size > 0) ? crc32(0L, this_out, static_cast<uInt>(out_size)) : 0;
-    if (crc != read_le(&block[block.size() - 8], 4)) {
+    if (crc != read_le(&block[block_size - 8], 4)) {
       block_ok[i] = 0;
       return;
     }
