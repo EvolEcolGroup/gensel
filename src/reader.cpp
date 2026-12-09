@@ -1,5 +1,6 @@
 #include "reader.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstring>
@@ -24,7 +25,7 @@ void ChromData::clear() {
 InputReader::InputReader(const Options& opt, const SampleLayout& layout,
                          VcfFile& vcf, VcfFile* ref, const GeneticMap* map)
     : opt_(opt), L_(layout), vcf_(vcf), ref_(ref), map_(map) {
-  pending_.col.assign(L_.nrow, G_MISSING);
+  pending_.col.assign(static_cast<size_t>(L_.nrow), G_MISSING);
   // iHH12 needs phased data; --unphased accepts any
   if (opt_.stat == Stat::IHH12) {
     mode_ = 1;
@@ -33,130 +34,163 @@ InputReader::InputReader(const Options& opt, const SampleLayout& layout,
   }
 }
 
-// read the next record of each file (they must describe the same sites)
-bool InputReader::advance() {
-  bool a = vcf_.next_record();
-  if (ref_ != nullptr) {
-    bool b = ref_->next_record();
-    if (a != b) {
-      throw Error(std::string(a ? opt_.vcf_ref : opt_.vcf) +
-                  " has fewer records than " + (a ? opt_.vcf : opt_.vcf_ref) +
-                  " (the two files must have the same sites, in the same "
-                  "order)");
-    }
-    if (a && (vcf_.chrom() != ref_->chrom() || vcf_.pos() != ref_->pos())) {
-      throw Error("--vcf and --vcf-ref have different sites (" +
-                  vcf_.where() + "; " + ref_->where() +
-                  "): the two files must have the same sites, in the same "
-                  "order");
-    }
-  }
-  if (a) stats_.records++;
-  return a;
-}
-
 static bool same_base(char a, char b) {
   return std::toupper(static_cast<unsigned char>(a)) ==
          std::toupper(static_cast<unsigned char>(b));
 }
 
-bool InputReader::current_is_snp() {
-  if (!vcf_.is_biallelic_snp()) return false;
-  if (ref_ == nullptr) return true;
-  if (!ref_->is_biallelic_snp()) return false;
-  // the same alleles in both files (ALT "." means no alternate allele)
-  char a1 = vcf_.alt()[0], a2 = ref_->alt()[0];
-  if (!same_base(vcf_.ref()[0], ref_->ref()[0]) ||
-      (a1 != '.' && a2 != '.' && !same_base(a1, a2))) {
-    throw Error("--vcf and --vcf-ref have different alleles at " +
-                site_label(vcf_.chrom(), vcf_.pos(), vcf_.id()));
-  }
-  return true;
-}
-
-void InputReader::on_unphased(const VcfFile& f, size_t sample) {
+void InputReader::on_unphased(const VcfFile& f, const VcfRecord& rec,
+                              size_t sample) {
   if (!unphased_seen_) {
     unphased_seen_ = true;
     unphased_where_ = "sample " + f.samples()[sample] + " at " +
-                      site_label(f.chrom(), f.pos(), f.id());
+                      site_label(rec.chrom, rec.pos, rec.id);
   }
   if (mode_ == 1) {
     if (opt_.stat == Stat::IHH12) {
-      throw Error("iHH12 needs phased genotypes, but " + f.where() +
+      throw Error("iHH12 needs phased genotypes, but " + f.where(rec) +
                   " has an unphased genotype ('/') for sample " +
                   f.samples()[sample]);
     }
     throw Error("the genotypes of the first chromosome are all phased "
                 "('|'), and phased statistics are being computed, but " +
-                f.where() + " has an unphased genotype ('/') for sample " +
+                f.where(rec) + " has an unphased genotype ('/') for sample " +
                 f.samples()[sample] +
                 "; use --unphased to compute the unphased statistics");
   }
 }
 
-void InputReader::decode_current() {
-  pending_.valid = true;
-  pending_.dropped = false;
-  pending_.pos = vcf_.pos();
-  pending_.id.assign(vcf_.id().data(), vcf_.id().size());
-  DecodeInfo info = vcf_.decode(L_.row_of_sample, pending_.col.data());
-  if (info.n_unphased > 0) on_unphased(vcf_, info.first_unphased);
-  if (ref_ != nullptr) {
-    info = ref_->decode(L_.row_of_sample_ref, pending_.col.data());
-    if (info.n_unphased > 0) on_unphased(*ref_, info.first_unphased);
-  }
-}
+void InputReader::process_batch_item(size_t k, int n_groups,
+                                     std::vector<unsigned char>& tl_col,
+                                     AlleleCounts& tl_counts,
+                                     std::string& tl_err) {
+  const BatchItem& item = batch_[k];
+  const size_t nrow = static_cast<size_t>(L_.nrow);
+  batch_err_src_[k] = 0;
+  batch_stored_[k] = 0;
 
-// add the pending site to the chromosome (unless it was dropped)
-void InputReader::commit(ChromData& cd) {
-  Pending& p = pending_;
-  p.valid = false;
-  if (p.dropped) return;
-  const int G = cd.n_groups;
-  count_alleles(p.col.data(), L_.row_group, G, counts_);
-  bool any_missing = false;
-  for (int g = 0; g < G; g++) any_missing |= counts_.n_missing[g] > 0;
-  if (any_missing && opt_.skip_missing_sites) {
-    stats_.missing++;
+  if (!vcf_.decode_record(item.rec_a, L_.row_of_sample, tl_col.data(),
+                          batch_info_a_[k], tl_err)) {
+    batch_err_src_[k] = 1;
+    batch_err_[k] = tl_err;
     return;
   }
+  if (ref_ != nullptr) {
+    if (!ref_->decode_record(item.rec_b, L_.row_of_sample_ref, tl_col.data(),
+                             batch_info_b_[k], tl_err)) {
+      batch_err_src_[k] = 2;
+      batch_err_[k] = tl_err;
+      return;
+    }
+  }
+  if (item.dropped) return;
+
+  count_alleles(tl_col.data(), L_.row_group, n_groups, tl_counts);
+  const size_t base = k * static_cast<size_t>(n_groups);
+  bool any_missing = false;
+  for (int g = 0; g < n_groups; g++) {
+    batch_n_alt_[base + g] = tl_counts.n_alt[g];
+    batch_n_valid_[base + g] = tl_counts.n_valid[g];
+    batch_n_missing_[base + g] = tl_counts.n_missing[g];
+    any_missing |= tl_counts.n_missing[g] > 0;
+  }
+  if (any_missing && opt_.skip_missing_sites) return;
+
   bool stored = false;
-  for (int g = 0; g < G; g++) {
+  for (int g = 0; g < n_groups; g++) {
     // tidygensel's rules: whether the site is used to build the haplotypes
     // of population g, and whether it is a core (XP statistics: one role
     // for the two populations, from the counts of both)
     const int first = opt_.is_xp() ? 0 : g;
     const ehh::LocusRole role =
-      ehh::locus_role(opt_.stat, &counts_.n_alt[first],
-                      &counts_.n_valid[first], opt_.maf, opt_.keep_low_freq);
-    const bool ret = role.retained;
-    if (ret && counts_.n_missing[g] > 0) {
+      ehh::locus_role(opt_.stat, &tl_counts.n_alt[first],
+                      &tl_counts.n_valid[first], opt_.maf, opt_.keep_low_freq);
+    batch_retained_[base + g] = role.retained ? 1 : 0;
+    batch_core_[base + g] = role.core ? 1 : 0;
+    stored |= role.retained;
+  }
+  batch_stored_[k] = stored ? 1 : 0;
+  if (stored && nrow > 0) {
+    std::memcpy(&batch_cols_[k * nrow], tl_col.data(), nrow);
+  }
+}
+
+void InputReader::commit_site(ChromData& cd, long long pos,
+                              std::string_view id, bool dropped, bool stored,
+                              const double* n_alt, const double* n_valid,
+                              const double* n_missing,
+                              const unsigned char* retained,
+                              const unsigned char* core,
+                              const unsigned char* col) {
+  if (dropped) return;
+  const int G = cd.n_groups;
+  bool any_missing = false;
+  for (int g = 0; g < G; g++) any_missing |= n_missing[g] > 0;
+  if (any_missing && opt_.skip_missing_sites) {
+    stats_.missing++;
+    return;
+  }
+  for (int g = 0; g < G; g++) {
+    if (retained[g] && n_missing[g] > 0) {
       std::string pop = L_.pops[g].name;
       throw Error(
-        "site " + site_label(cd.name, p.pos, p.id) + " has " +
-        std::to_string(static_cast<long long>(counts_.n_missing[g])) +
+        "site " + site_label(cd.name, pos, id) + " has " +
+        std::to_string(static_cast<long long>(n_missing[g])) +
         " missing genotype(s)" + (pop.empty() ? "" : " in population " + pop) +
         "; EHH-based statistics need complete data: remove or impute the "
         "sites with missing genotypes, or use --skip-missing-sites to skip "
         "them");
     }
-    cd.retained.push_back(ret ? 1 : 0);
-    cd.core.push_back(role.core ? 1 : 0);
-    cd.n_alt.push_back(counts_.n_alt[g]);
-    cd.n_valid.push_back(counts_.n_valid[g]);
-    stored |= ret;
+    cd.retained.push_back(retained[g]);
+    cd.core.push_back(core[g]);
+    cd.n_alt.push_back(n_alt[g]);
+    cd.n_valid.push_back(n_valid[g]);
   }
-  cd.pos.push_back(p.pos);
-  cd.ids += p.id;
+  cd.pos.push_back(pos);
+  cd.ids.append(id.data(), id.size());
   cd.id_end.push_back(cd.ids.size());
   if (stored) {
-    std::memcpy(cd.geno.append(cd.nrow), p.col.data(), cd.nrow);
+    if (cd.nrow > 0) {
+      std::memcpy(cd.geno.append(cd.nrow), col, cd.nrow);
+    }
     cd.col.push_back(static_cast<int>(cd.ncol++));
     stats_.stored++;
   } else {
     cd.col.push_back(-1);
   }
   stats_.sites++;
+}
+
+void InputReader::commit_pending(ChromData& cd) {
+  Pending& p = pending_;
+  p.valid = false;
+  commit_site(cd, p.pos, p.id, p.dropped, p.stored, p.n_alt.data(),
+              p.n_valid.data(), p.n_missing.data(), p.retained.data(),
+              p.core.data(), p.col.data());
+}
+
+void InputReader::save_pending(size_t k, int n_groups) {
+  Pending& p = pending_;
+  const BatchItem& item = batch_[k];
+  const size_t G = static_cast<size_t>(n_groups);
+  const size_t base = k * G;
+  const size_t nrow = static_cast<size_t>(L_.nrow);
+  p.valid = true;
+  p.dropped = item.dropped;
+  p.stored = batch_stored_[k] != 0;
+  p.pos = item.rec_a.pos;
+  p.id.assign(item.rec_a.id.data(), item.rec_a.id.size());
+  if (!p.dropped) {
+    p.n_alt.assign(&batch_n_alt_[base], &batch_n_alt_[base + G]);
+    p.n_valid.assign(&batch_n_valid_[base], &batch_n_valid_[base + G]);
+    p.n_missing.assign(&batch_n_missing_[base], &batch_n_missing_[base + G]);
+    p.retained.assign(&batch_retained_[base], &batch_retained_[base + G]);
+    p.core.assign(&batch_core_[base], &batch_core_[base + G]);
+    if (p.stored && nrow > 0) {
+      p.col.resize(nrow);
+      std::memcpy(p.col.data(), &batch_cols_[k * nrow], nrow);
+    }
+  }
 }
 
 void InputReader::finish_chromosome(ChromData& cd) {
@@ -202,62 +236,236 @@ bool InputReader::next_chromosome(ChromData& cd) {
   cd.n_groups = static_cast<int>(L_.pops.size());
   cd.nrow = static_cast<size_t>(L_.nrow);
   if (done_) return false;
+
+  const int G = cd.n_groups;
+  const size_t nrow = cd.nrow;
+  // Cap temporary batch genotype storage to ~16 MB while keeping enough
+  // sites per batch for parallel decoding.
+  const size_t max_batch = std::max<size_t>(
+    64, std::min<size_t>(4096, (static_cast<size_t>(16) << 20) /
+                                 std::max<size_t>(1, nrow)));
+
   bool started = false;
   while (true) {
-    if (!have_record_) {
-      if (!advance()) {
-        done_ = true;
+    // Ensure both input files have buffered lines (safe: batch_ is empty).
+    bool has_a = vcf_.ensure_record();
+    if (ref_ != nullptr) {
+      bool has_b = ref_->ensure_record();
+      if (has_a != has_b) {
+        throw Error(std::string(has_a ? opt_.vcf_ref : opt_.vcf) +
+                    " has fewer records than " +
+                    (has_a ? opt_.vcf : opt_.vcf_ref) +
+                    " (the two files must have the same sites, in the same "
+                    "order)");
+      }
+    }
+    if (!has_a) {
+      done_ = true;
+      break;
+    }
+
+    // Phase 1 (serial): parse record headers from the current buffer(s)
+    // without refilling, enforcing chromosome boundaries, SNP filters,
+    // sortedness, and duplicate-position rules.
+    batch_.clear();
+    bool chrom_ended = false;
+    std::string phase1_error;
+    bool have_last_pos = pending_.valid;
+    long long last_pos = pending_.pos;
+    VcfRecord rec_a, rec_b;
+    std::string err_a, err_b;
+
+    while (batch_.size() < max_batch) {
+      bool ok_a = vcf_.next_buffered_record(rec_a, err_a);
+      if (!err_a.empty()) {
+        phase1_error = err_a;
         break;
       }
-      have_record_ = true;
-    }
-    if (!current_is_snp()) {
-      stats_.not_snp++;
-      have_record_ = false;
-      continue;
-    }
-    std::string_view chrom = vcf_.chrom();
-    if (!started) {
-      cd.name.assign(chrom.data(), chrom.size());
-      if (finished_.count(cd.name)) {
-        throw Error(vcf_.where() + ": chromosome " + cd.name +
-                    " appears again after other chromosomes (the VCF must "
-                    "be sorted, e.g. with bcftools sort)");
-      }
-      started = true;
-    } else if (chrom != cd.name) {
-      break; // the record starts the next chromosome
-    }
-    long long pos = vcf_.pos();
-    if (pending_.valid) {
-      if (pos < pending_.pos) {
-        throw Error(vcf_.where() + ": the positions are not sorted (" +
-                    std::to_string(pos) + " after " +
-                    std::to_string(pending_.pos) +
-                    "); sort the VCF, e.g. with bcftools sort");
-      }
-      if (pos == pending_.pos) {
-        if (!opt_.skip_duplicates) {
-          throw Error(vcf_.where() + ": duplicated position (two biallelic "
-                      "SNPs at " + site_label(cd.name, pos, "") +
-                      "); remove the duplicates, or use --skip-duplicates "
-                      "to skip all the sites at duplicated positions");
+      if (!ok_a) break;
+
+      if (ref_ != nullptr) {
+        bool ok_b = ref_->next_buffered_record(rec_b, err_b);
+        if (!err_b.empty()) {
+          phase1_error = err_b;
+          break;
         }
-        if (!pending_.dropped) {
-          pending_.dropped = true;
-          stats_.duplicates++;
+        if (!ok_b) {
+          // ref_'s buffer ran out before vcf_'s: put rec_a back and refill
+          // ref_ on the next outer iteration after decoding this batch.
+          vcf_.unget_buffered();
+          break;
         }
-        stats_.duplicates++;
-        have_record_ = false;
+        if (rec_a.chrom != rec_b.chrom || rec_a.pos != rec_b.pos) {
+          phase1_error =
+            "--vcf and --vcf-ref have different sites (" + vcf_.where(rec_a) +
+            "; " + ref_->where(rec_b) +
+            "): the two files must have the same sites, in the same order";
+          break;
+        }
+      }
+
+      stats_.records++;
+      if (!rec_a.is_biallelic_snp() ||
+          (ref_ != nullptr && !rec_b.is_biallelic_snp())) {
+        stats_.not_snp++;
         continue;
       }
-      commit(cd);
+      if (ref_ != nullptr) {
+        char a1 = rec_a.alt[0], a2 = rec_b.alt[0];
+        if (!same_base(rec_a.ref[0], rec_b.ref[0]) ||
+            (a1 != '.' && a2 != '.' && !same_base(a1, a2))) {
+          phase1_error = "--vcf and --vcf-ref have different alleles at " +
+                         site_label(rec_a.chrom, rec_a.pos, rec_a.id);
+          break;
+        }
+      }
+
+      if (!started) {
+        cd.name.assign(rec_a.chrom.data(), rec_a.chrom.size());
+        if (finished_.count(cd.name)) {
+          throw Error(vcf_.where(rec_a) + ": chromosome " + cd.name +
+                      " appears again after other chromosomes (the VCF must "
+                      "be sorted, e.g. with bcftools sort)");
+        }
+        started = true;
+      } else if (rec_a.chrom != cd.name) {
+        vcf_.unget_buffered();
+        if (ref_ != nullptr) ref_->unget_buffered();
+        stats_.records--;
+        chrom_ended = true;
+        break;
+      }
+
+      long long pos = rec_a.pos;
+      if (have_last_pos) {
+        if (pos < last_pos) {
+          phase1_error = vcf_.where(rec_a) + ": the positions are not sorted (" +
+                         std::to_string(pos) + " after " +
+                         std::to_string(last_pos) +
+                         "); sort the VCF, e.g. with bcftools sort";
+          break;
+        }
+        if (pos == last_pos) {
+          if (!opt_.skip_duplicates) {
+            phase1_error =
+              vcf_.where(rec_a) + ": duplicated position (two biallelic SNPs at " +
+              site_label(cd.name, pos, "") +
+              "); remove the duplicates, or use --skip-duplicates to skip all "
+              "the sites at duplicated positions";
+            break;
+          }
+          if (batch_.empty()) {
+            if (!pending_.dropped) {
+              pending_.dropped = true;
+              stats_.duplicates++;
+            }
+          } else {
+            if (!batch_.back().dropped) {
+              batch_.back().dropped = true;
+              stats_.duplicates++;
+            }
+          }
+          stats_.duplicates++;
+          continue;
+        }
+      }
+
+      batch_.push_back(BatchItem{rec_a, rec_b, false});
+      have_last_pos = true;
+      last_pos = pos;
     }
-    decode_current();
-    have_record_ = false;
+
+    // Commit the pending site from the previous batch once a strictly greater
+    // position (or the end of the chromosome) has been seen.
+    if (pending_.valid && (!batch_.empty() || chrom_ended)) {
+      commit_pending(cd);
+    }
+
+    // Phase 2 (parallel): decode genotypes, count alleles, and determine
+    // locus roles for all items in the batch.
+    const size_t K = batch_.size();
+    if (K > 0) {
+      const size_t KG = K * static_cast<size_t>(G);
+      const size_t Knrow = K * nrow;
+      if (batch_info_a_.size() < K) batch_info_a_.resize(K);
+      if (ref_ != nullptr && batch_info_b_.size() < K) batch_info_b_.resize(K);
+      if (batch_err_src_.size() < K) batch_err_src_.resize(K);
+      if (batch_err_.size() < K) batch_err_.resize(K);
+      if (batch_n_alt_.size() < KG) batch_n_alt_.resize(KG);
+      if (batch_n_valid_.size() < KG) batch_n_valid_.resize(KG);
+      if (batch_n_missing_.size() < KG) batch_n_missing_.resize(KG);
+      if (batch_retained_.size() < KG) batch_retained_.resize(KG);
+      if (batch_core_.size() < KG) batch_core_.resize(KG);
+      if (batch_stored_.size() < K) batch_stored_.resize(K);
+      if (batch_cols_.size() < Knrow) batch_cols_.resize(Knrow);
+
+#ifdef _OPENMP
+      if (opt_.threads > 1 && K >= 16) {
+#pragma omp parallel num_threads(opt_.threads)
+        {
+          std::vector<unsigned char> tl_col(nrow);
+          AlleleCounts tl_counts;
+          std::string tl_err;
+#pragma omp for schedule(dynamic, 16)
+          for (long idx = 0; idx < static_cast<long>(K); idx++) {
+            process_batch_item(static_cast<size_t>(idx), G, tl_col, tl_counts,
+                               tl_err);
+          }
+        }
+      } else
+#endif
+      {
+        std::vector<unsigned char> tl_col(nrow);
+        AlleleCounts tl_counts;
+        std::string tl_err;
+        for (size_t k = 0; k < K; k++) {
+          process_batch_item(k, G, tl_col, tl_counts, tl_err);
+        }
+      }
+
+      // Phase 3 (serial): check errors and unphased genotypes in exact file
+      // order, and commit sites to ChromData.
+      for (size_t k = 0; k < K; k++) {
+        const BatchItem& item = batch_[k];
+        if (batch_err_src_[k] == 1) {
+          throw Error(batch_err_[k]);
+        }
+        if (batch_info_a_[k].n_unphased > 0) {
+          on_unphased(vcf_, item.rec_a, batch_info_a_[k].first_unphased);
+        }
+        if (batch_err_src_[k] == 2) {
+          throw Error(batch_err_[k]);
+        }
+        if (ref_ != nullptr && batch_info_b_[k].n_unphased > 0) {
+          on_unphased(*ref_, item.rec_b, batch_info_b_[k].first_unphased);
+        }
+
+        const size_t base = k * static_cast<size_t>(G);
+        if (k + 1 < K || chrom_ended) {
+          commit_site(cd, item.rec_a.pos, item.rec_a.id, item.dropped,
+                      batch_stored_[k] != 0, &batch_n_alt_[base],
+                      &batch_n_valid_[base], &batch_n_missing_[base],
+                      &batch_retained_[base], &batch_core_[base],
+                      nrow > 0 ? &batch_cols_[k * nrow] : nullptr);
+        } else if (!phase1_error.empty()) {
+          // A Phase-1 error occurred immediately after this last item (e.g.
+          // unsorted or duplicated position): throw before committing it,
+          // matching single-record semantics.
+          throw Error(phase1_error);
+        } else {
+          save_pending(k, G);
+        }
+      }
+    }
+
+    if (!phase1_error.empty()) {
+      throw Error(phase1_error);
+    }
+    if (chrom_ended) break;
   }
+
   if (!started) return false;
-  if (pending_.valid) commit(cd);
+  if (pending_.valid) commit_pending(cd);
   finish_chromosome(cd);
   return true;
 }
