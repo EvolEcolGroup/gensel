@@ -42,6 +42,51 @@ TEST(util_parse_double) {
   }
 }
 
+// ByteBuffer keeps its bytes as it grows (its pages populated ahead of the
+// writes, on one or several threads), after clear() and after release()
+TEST(util_byte_buffer) {
+  for (int threads : {1, 4}) {
+    ByteBuffer b;
+    b.set_threads(threads);
+    // pieces of an odd size, past several growths and the 32 MB step
+    const size_t piece = 186 * 1024 + 7;
+    const size_t n_pieces = 600;
+    for (size_t k = 0; k < n_pieces; k++) {
+      unsigned char* p = b.append(piece);
+      for (size_t i = 0; i < piece; i++) {
+        p[i] = static_cast<unsigned char>((k * 131 + i) & 0xFF);
+      }
+    }
+    CHECK_EQ(b.size(), piece * n_pieces);
+    bool same = true;
+    for (size_t k = 0; k < n_pieces && same; k++) {
+      const unsigned char* p = b.data() + k * piece;
+      for (size_t i = 0; i < piece; i++) {
+        if (p[i] != static_cast<unsigned char>((k * 131 + i) & 0xFF)) {
+          same = false;
+          break;
+        }
+      }
+    }
+    CHECK(same);
+    b.shrink_by(piece);
+    CHECK_EQ(b.size(), piece * (n_pieces - 1));
+    // reused after clear(), and after release()
+    for (int round = 0; round < 2; round++) {
+      if (round == 0) {
+        b.clear();
+      } else {
+        b.release();
+      }
+      CHECK_EQ(b.size(), static_cast<size_t>(0));
+      unsigned char* p = b.append(3 * piece);
+      std::memset(p, 0xAB, 3 * piece);
+      CHECK_EQ(b.size(), 3 * piece);
+      CHECK_EQ(static_cast<int>(b.data()[3 * piece - 1]), 0xAB);
+    }
+  }
+}
+
 TEST(vcf_phased_genotypes) {
   std::vector<std::string> s = {"a", "b", "c", "d", "e", "f"};
   std::string path = write_file(

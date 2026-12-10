@@ -39,10 +39,19 @@ std::string site_label(std::string_view chrom, long long pos,
 // A growable array of bytes, enlarged with realloc() so that large buffers
 // (which glibc maps with mmap) grow without copying and without holding the
 // old and new copies at the same time.
+//
+// On Linux, the pages just beyond the end of the data are made ready for
+// writing a step ahead of append() (madvise(MADV_POPULATE_WRITE), Linux 5.14
+// and later; nothing is done elsewhere), by set_threads() threads: filling a
+// 400 MB matrix of genotypes otherwise takes a page fault every 4 KB, which
+// took twice as long on one thread as populating the pages in one call, and
+// four times as long as populating them on four threads.
 class ByteBuffer {
  public:
   ByteBuffer() = default;
   ~ByteBuffer();
+  // the threads that populate the new pages (default 1)
+  void set_threads(int n) { threads_ = n > 1 ? n : 1; }
   ByteBuffer(const ByteBuffer&) = delete;
   ByteBuffer& operator=(const ByteBuffer&) = delete;
   // pointer to n new bytes at the end of the buffer (not initialised)
@@ -58,9 +67,15 @@ class ByteBuffer {
   size_t size() const { return size_; }
 
  private:
+  // make the pages of the buffer up to byte `end` (at most cap_) ready for
+  // writing
+  void populate(size_t end);
   unsigned char* p_ = nullptr;
   size_t size_ = 0;
   size_t cap_ = 0;
+  // the bytes whose pages are known to be ready for writing
+  size_t populated_ = 0;
+  int threads_ = 1;
 };
 
 } // namespace gensel
