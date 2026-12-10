@@ -560,4 +560,34 @@ TEST(vcf_bgzf_parallel_and_errors) {
     std::filesystem::resize_file(trunc, 24);
     CHECK_ERROR(VcfFile(trunc, 1 << 23, 4), "truncated BGZF");
   }
+
+  // The same lines, and the same errors, from a BGZF file mapped into memory
+  // and read with fread() (on 1 and 4 threads, with chunks of a few blocks)
+  {
+    auto read_all = [](const std::string& path, size_t bs, int nt, bool map) {
+      LineReader r(path, bs, nt, map);
+      std::vector<std::string> lines;
+      const char* line;
+      size_t len;
+      while (r.next(line, len)) lines.emplace_back(line, len);
+      return lines;
+    };
+    const std::vector<std::string> ref = read_all(plain_path, 1 << 23, 1, true);
+    for (int nt : {1, 4}) {
+      for (size_t bs : {size_t(1) << 23, size_t(700)}) {
+        for (bool map : {true, false}) {
+          CHECK(read_all(bgzf_path, bs, nt, map) == ref);
+        }
+      }
+    }
+    std::string trunc = write_bgzf_file("trunc2.vcf.gz", text, 512);
+    // (within the last data block, and within the end-of-file block)
+    const size_t full = std::filesystem::file_size(trunc);
+    for (size_t cut : {full - 40, full - 10, size_t(30)}) {
+      std::filesystem::resize_file(trunc, cut);
+      for (bool map : {true, false}) {
+        CHECK_ERROR(read_all(trunc, 1 << 23, 4, map), "BGZF");
+      }
+    }
+  }
 }

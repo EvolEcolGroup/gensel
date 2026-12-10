@@ -12,6 +12,13 @@
 #include <cstdint>
 #include <cstring>
 
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#define GENSEL_HAVE_MMAP 1
+#endif
+
 #ifdef GENSEL_HAVE_LIBDEFLATE
 #include <libdeflate.h>
 #endif
@@ -148,7 +155,7 @@ bool decode_fixed_width(const unsigned char* g, size_t n, const int* rows,
 // LineReader
 
 LineReader::LineReader(const std::string& path, size_t buffer_size,
-                       int n_threads)
+                       int n_threads, bool use_map)
     : path_(path),
       n_threads_(n_threads > 0 ? n_threads : 1),
       chunk_bytes_(buffer_size > 0 ? buffer_size : 1),
@@ -162,6 +169,22 @@ LineReader::LineReader(const std::string& path, size_t buffer_size,
   if (n == sizeof(header) && is_bgzf_header(header)) {
     is_bgzf_ = true;
     std::rewind(fp_);
+#ifdef GENSEL_HAVE_MMAP
+    // the blocks are decompressed straight from the page cache, without
+    // copying them (500 MB of blocks for chr19 took 0.11 s to read with
+    // fread() on the laptop, on the main thread); fread() if the file can
+    // not be mapped (e.g. a pipe)
+    struct stat st;
+    if (use_map && fstat(fileno(fp_), &st) == 0 && S_ISREG(st.st_mode) &&
+        st.st_size > 0) {
+      void* m = mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ,
+                     MAP_PRIVATE, fileno(fp_), 0);
+      if (m != MAP_FAILED) {
+        map_ = static_cast<const unsigned char*>(m);
+        map_size_ = static_cast<size_t>(st.st_size);
+      }
+    }
+#endif
   } else if (n >= 2 && header[0] == 31 && header[1] == 139) {
     std::fclose(fp_);
     fp_ = nullptr;
@@ -176,6 +199,11 @@ LineReader::LineReader(const std::string& path, size_t buffer_size,
 }
 
 LineReader::~LineReader() {
+#ifdef GENSEL_HAVE_MMAP
+  if (map_ != nullptr) {
+    munmap(const_cast<unsigned char*>(map_), map_size_);
+  }
+#endif
   if (gz_ != nullptr) gzclose(gz_);
   if (fp_ != nullptr) std::fclose(fp_);
 #ifdef GENSEL_HAVE_LIBDEFLATE
@@ -185,15 +213,47 @@ LineReader::~LineReader() {
 #endif
 }
 
-// bytes kept after each BGZF block read (block.size() is its size plus
-// kBlockPad): libdeflate decodes the last ~24 bytes of its input on a slow
+// bytes after each BGZF block given to libdeflate (the next blocks of the
+// map, or the padding of a block read with fread() or copied): libdeflate decodes the last ~24 bytes of its input on a slow
 // path, and in VCF files these can hold a quarter of the block (long repeats
 // of "0|0<tab>"), so it is given the CRC, the size and these bytes as well
 // (it stops at the end of the deflate stream, and the CRC and size are
 // checked)
 static constexpr size_t kBlockPad = 64;
 
-bool LineReader::read_bgzf_block(std::vector<unsigned char>& block) {
+bool LineReader::read_bgzf_block(size_t i) {
+  if (map_ != nullptr) {
+    const size_t left = map_size_ - map_pos_;
+    if (left == 0) return false;
+    const unsigned char* p = map_ + map_pos_;
+    if (left < 18 || !is_bgzf_header(p)) {
+      throw Error("error reading " + path_ +
+                  ": not a valid BGZF file (as made by bgzip)");
+    }
+    size_t block_size = read_le(p + 16, 2) + 1;
+    if (block_size < 26) {
+      throw Error("error reading " + path_ +
+                  ": not a valid BGZF file (as made by bgzip)");
+    }
+    if (block_size > left) {
+      throw Error("error reading " + path_ +
+                  ": unexpected end of file (truncated BGZF block?)");
+    }
+    if (block_size + kBlockPad <= left) {
+      block_ptr_[i] = p;
+    } else {
+      // (the last blocks of the file, which are not followed by kBlockPad
+      // bytes of the map: copied)
+      std::vector<unsigned char>& block = blocks_[i];
+      block.resize(block_size + kBlockPad);
+      std::memcpy(block.data(), p, block_size);
+      block_ptr_[i] = block.data();
+    }
+    block_len_[i] = block_size;
+    map_pos_ += block_size;
+    return true;
+  }
+  std::vector<unsigned char>& block = blocks_[i];
   unsigned char header[18];
   size_t n_read = std::fread(header, 1, sizeof(header), fp_);
   if (n_read == 0) {
@@ -219,6 +279,8 @@ bool LineReader::read_bgzf_block(std::vector<unsigned char>& block) {
     throw Error("error reading " + path_ +
                 ": unexpected end of file (truncated BGZF block?)");
   }
+  block_ptr_[i] = block.data();
+  block_len_[i] = block_size;
   return true;
 }
 
@@ -229,14 +291,16 @@ size_t LineReader::read_bgzf(size_t n_data, size_t min_bytes) {
   while (total < min_bytes) {
     if (n_blocks == blocks_.size()) {
       blocks_.resize(n_blocks + 64);
+      block_ptr_.resize(n_blocks + 64);
+      block_len_.resize(n_blocks + 64);
     }
-    if (!read_bgzf_block(blocks_[n_blocks])) {
+    if (!read_bgzf_block(n_blocks)) {
       at_eof_ = true;
       break;
     }
-    const std::vector<unsigned char>& block = blocks_[n_blocks];
-    const size_t block_size = block.size() - kBlockPad;
-    size_t block_output_size = read_le(&block[block_size - 4], 4);
+    const unsigned char* block = block_ptr_[n_blocks];
+    const size_t block_size = block_len_[n_blocks];
+    size_t block_output_size = read_le(block + block_size - 4, 4);
     if (block_output_size > 65536) {
       throw Error("error decompressing BGZF file " + path_ +
                   " (corrupted block?)");
@@ -288,8 +352,8 @@ size_t LineReader::read_bgzf(size_t n_data, size_t min_bytes) {
     }
   }
   auto inflate_one = [&](libdeflate_decompressor* d, size_t i) {
-    const std::vector<unsigned char>& block = blocks_[i];
-    const size_t block_size = block.size() - kBlockPad;
+    const unsigned char* block = block_ptr_[i];
+    const size_t block_size = block_len_[i];
     const size_t out_size = block_offset_[i + 1] - block_offset_[i];
     unsigned char* this_out =
       (out_size > 0) ? reinterpret_cast<unsigned char*>(out + block_offset_[i])
@@ -298,8 +362,9 @@ size_t LineReader::read_bgzf(size_t n_data, size_t min_bytes) {
     // only checked by its CRC)
     size_t n_out = 0;
     if (out_size > 0 &&
-        (libdeflate_deflate_decompress(d, block.data() + 18,
-                                       block.size() - 18, this_out, out_size,
+        (libdeflate_deflate_decompress(d, block + 18,
+                                       block_size + kBlockPad - 18,
+                                       this_out, out_size,
                                        &n_out) != LIBDEFLATE_SUCCESS ||
          n_out != out_size)) {
       block_ok[i] = 0;
@@ -307,7 +372,7 @@ size_t LineReader::read_bgzf(size_t n_data, size_t min_bytes) {
     }
     const uint32_t crc =
       (out_size > 0) ? libdeflate_crc32(0, this_out, out_size) : 0;
-    if (crc != read_le(&block[block_size - 8], 4)) {
+    if (crc != read_le(block + block_size - 8, 4)) {
       block_ok[i] = 0;
       return;
     }
@@ -332,8 +397,8 @@ size_t LineReader::read_bgzf(size_t n_data, size_t min_bytes) {
   }
 #else
   auto inflate_one = [&](z_stream& zs, bool zs_ok, size_t i) {
-    const std::vector<unsigned char>& block = blocks_[i];
-    const size_t block_size = block.size() - kBlockPad;
+    const unsigned char* block = block_ptr_[i];
+    const size_t block_size = block_len_[i];
     size_t out_size = block_offset_[i + 1] - block_offset_[i];
     Bytef* this_out =
       (out_size > 0) ? reinterpret_cast<Bytef*>(out + block_offset_[i]) : nullptr;
@@ -342,7 +407,7 @@ size_t LineReader::read_bgzf(size_t n_data, size_t min_bytes) {
         block_ok[i] = 0;
         return;
       }
-      zs.next_in = const_cast<Bytef*>(block.data() + 18);
+      zs.next_in = const_cast<Bytef*>(block + 18);
       zs.avail_in = static_cast<uInt>(block_size - 26);
       zs.next_out = this_out;
       zs.avail_out = static_cast<uInt>(out_size);
@@ -353,7 +418,7 @@ size_t LineReader::read_bgzf(size_t n_data, size_t min_bytes) {
     }
     uLong crc =
       (out_size > 0) ? crc32(0L, this_out, static_cast<uInt>(out_size)) : 0;
-    if (crc != read_le(&block[block_size - 8], 4)) {
+    if (crc != read_le(block + block_size - 8, 4)) {
       block_ok[i] = 0;
       return;
     }
@@ -396,6 +461,21 @@ size_t LineReader::read_bgzf(size_t n_data, size_t min_bytes) {
     const size_t b = n_data + block_offset_[i];
     for (uint16_t k : block_nl_[i]) nl_pos_.push_back(b + k);
   }
+#ifdef GENSEL_HAVE_MMAP
+  if (map_ != nullptr) {
+    // the pages of the blocks decompressed so far leave the process's
+    // memory (they stay in the page cache): otherwise its resident size
+    // would grow by the size of the file
+    static const size_t page =
+      static_cast<size_t>(std::max(4096L, sysconf(_SC_PAGESIZE)));
+    const size_t end = map_pos_ & ~(page - 1);
+    if (end > map_released_) {
+      madvise(const_cast<unsigned char*>(map_) + map_released_,
+              end - map_released_, MADV_DONTNEED);
+      map_released_ = end;
+    }
+  }
+#endif
   return total;
 }
 
