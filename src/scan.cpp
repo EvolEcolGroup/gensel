@@ -289,7 +289,7 @@ void Analysis::run() {
     if (opt_.pmap) {
       log_.line("  distances: physical positions in Mb (--pmap)");
     } else {
-      map.load(opt_.map_file);
+      map.load(opt_.map_file, opt_.threads);
       log_.line("  genetic map: " + opt_.map_file + " (" +
                 std::to_string(map.size()) + " sites)");
     }
