@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <ctime>
+#include <exception>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -84,8 +85,6 @@ class Analysis {
   std::vector<std::unique_ptr<ResultWriter>> writers_;
   std::vector<OutputSummary> summary_;
   std::vector<std::string> out_names_; // population of each output
-  std::vector<double> values_; // value columns of a locus
-  std::string row_;
 };
 
 void Analysis::open_outputs() {
@@ -176,10 +175,19 @@ void Analysis::scan_chromosome(ChromData& cd) {
     }
   }
 
-  // results: the value columns and the status of each locus
-  values_.resize(ehh::n_value_columns(opt_.stat, phased_));
-  std::vector<double> down(vpd), up(vpd);
+  // results: the value columns and the status of each locus. Each output
+  // (a population) has its own writer and summary, so the outputs are
+  // formatted in parallel: in serial code this took as long as the scan
+  // with many populations (the 26 populations of a human chromosome 19).
+  const size_t n_values = ehh::n_value_columns(opt_.stat, phased_);
+  std::exception_ptr failure;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic) num_threads(opt_.threads) if (n_out > 1)
+#endif
   for (size_t o = 0; o < n_out; o++) {
+   try {
+    std::vector<double> values_(n_values), down(vpd), up(vpd);
+    std::string row_;
     int ti = task_of_out[o];
     size_t n = (ti >= 0) ? tasks[ti].cols.size() : 0;
     OutputSummary& sm = summary_[o];
@@ -236,7 +244,14 @@ void Analysis::scan_chromosome(ChromData& cd) {
       // the score is the last value column
       writers_[o]->add(row_, label, values_.back(), f_std);
     }
+   } catch (...) {
+#ifdef _OPENMP
+#pragma omp critical(gensel_output_failure)
+#endif
+    if (!failure) failure = std::current_exception();
+   }
   }
+  if (failure) std::rethrow_exception(failure);
 }
 
 void Analysis::run() {
@@ -397,8 +412,26 @@ void Analysis::run() {
   log_.line("");
   log_.line("results:");
   const bool by_freq = ehh::standardised_in_bins(opt_.stat);
+  {
+    // (each output has its own files: standardised and written in parallel)
+    std::exception_ptr failure;
+    const size_t n_w = writers_.size();
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic) num_threads(opt_.threads) if (n_w > 1)
+#endif
+    for (size_t o = 0; o < n_w; o++) {
+      try {
+        writers_[o]->finish(by_freq, opt_.bins, opt_.min_bin_size);
+      } catch (...) {
+#ifdef _OPENMP
+#pragma omp critical(gensel_output_failure)
+#endif
+        if (!failure) failure = std::current_exception();
+      }
+    }
+    if (failure) std::rethrow_exception(failure);
+  }
   for (size_t o = 0; o < writers_.size(); o++) {
-    writers_[o]->finish(by_freq, opt_.bins, opt_.min_bin_size);
     const OutputSummary& sm = summary_[o];
     std::string pop = out_names_[o].empty() ? "" : out_names_[o] + ": ";
     log_.line("  " + pop + "loci used " + std::to_string(sm.used) +
