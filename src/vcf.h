@@ -36,14 +36,17 @@ enum GenotypeByte : unsigned char {
 
 // Reads lines from a plain, gzipped, or bgzipped file. BGZF files are read a
 // batch of independent 64 KB blocks at a time and decompressed in parallel
-// with OpenMP; plain files use fread(); other gzipped files use gzread().
+// with OpenMP, straight from a memory map of the file where possible (else
+// read with fread()); plain files use fread(); other gzipped files use
+// gzread().
 class LineReader {
  public:
   // buffer_size: target chunk size in bytes (small values are useful to test
   // lines that span several blocks); n_threads: threads for parallel BGZF
-  // decompression.
+  // decompression; use_map: map a BGZF file into memory, if it can be (false
+  // reads it with fread(), as when it can not: for the tests)
   explicit LineReader(const std::string& path, size_t buffer_size = 1 << 23,
-                      int n_threads = 1);
+                      int n_threads = 1, bool use_map = true);
   ~LineReader();
   LineReader(const LineReader&) = delete;
   LineReader& operator=(const LineReader&) = delete;
@@ -80,7 +83,9 @@ class LineReader {
 
  private:
   bool refill_chunk();
-  bool read_bgzf_block(std::vector<unsigned char>& block);
+  // the next BGZF block, as block i of the batch (false at the end of the
+  // file)
+  bool read_bgzf_block(size_t i);
   size_t read_bgzf(size_t n_data, size_t min_bytes);
   size_t read_bytes(char* dest, size_t n);
 
@@ -101,8 +106,20 @@ class LineReader {
   size_t chunk_id_ = 0;
   size_t chunk_first_lineno_ = 1;
   size_t lineno_ = 0;
-  // BGZF blocks of the current batch (compressed) and uncompressed offsets
+  // a BGZF file mapped into memory (nullptr if it is read with fread()),
+  // its size, and the offset of the next block
+  const unsigned char* map_ = nullptr;
+  size_t map_size_ = 0;
+  size_t map_pos_ = 0;
+  // the bytes of the map whose pages were released (MADV_DONTNEED)
+  size_t map_released_ = 0;
+  // BGZF blocks of the current batch (compressed): where each is (in the
+  // map, or in blocks_ if it was read with fread() or copied, followed by
+  // kBlockPad more bytes in both cases), its size, and the offsets of the
+  // uncompressed blocks
   std::vector<std::vector<unsigned char>> blocks_;
+  std::vector<const unsigned char*> block_ptr_;
+  std::vector<size_t> block_len_;
   std::vector<size_t> block_offset_;
   // one libdeflate decompressor per thread (allocated when first needed;
   // unused without libdeflate)

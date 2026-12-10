@@ -42,6 +42,51 @@ TEST(util_parse_double) {
   }
 }
 
+// ByteBuffer keeps its bytes as it grows (its pages populated ahead of the
+// writes, on one or several threads), after clear() and after release()
+TEST(util_byte_buffer) {
+  for (int threads : {1, 4}) {
+    ByteBuffer b;
+    b.set_threads(threads);
+    // pieces of an odd size, past several growths and the 32 MB step
+    const size_t piece = 186 * 1024 + 7;
+    const size_t n_pieces = 600;
+    for (size_t k = 0; k < n_pieces; k++) {
+      unsigned char* p = b.append(piece);
+      for (size_t i = 0; i < piece; i++) {
+        p[i] = static_cast<unsigned char>((k * 131 + i) & 0xFF);
+      }
+    }
+    CHECK_EQ(b.size(), piece * n_pieces);
+    bool same = true;
+    for (size_t k = 0; k < n_pieces && same; k++) {
+      const unsigned char* p = b.data() + k * piece;
+      for (size_t i = 0; i < piece; i++) {
+        if (p[i] != static_cast<unsigned char>((k * 131 + i) & 0xFF)) {
+          same = false;
+          break;
+        }
+      }
+    }
+    CHECK(same);
+    b.shrink_by(piece);
+    CHECK_EQ(b.size(), piece * (n_pieces - 1));
+    // reused after clear(), and after release()
+    for (int round = 0; round < 2; round++) {
+      if (round == 0) {
+        b.clear();
+      } else {
+        b.release();
+      }
+      CHECK_EQ(b.size(), static_cast<size_t>(0));
+      unsigned char* p = b.append(3 * piece);
+      std::memset(p, 0xAB, 3 * piece);
+      CHECK_EQ(b.size(), 3 * piece);
+      CHECK_EQ(static_cast<int>(b.data()[3 * piece - 1]), 0xAB);
+    }
+  }
+}
+
 TEST(vcf_phased_genotypes) {
   std::vector<std::string> s = {"a", "b", "c", "d", "e", "f"};
   std::string path = write_file(
@@ -514,5 +559,35 @@ TEST(vcf_bgzf_parallel_and_errors) {
     std::string trunc = write_bgzf_file("trunc.vcf.gz", text, 512);
     std::filesystem::resize_file(trunc, 24);
     CHECK_ERROR(VcfFile(trunc, 1 << 23, 4), "truncated BGZF");
+  }
+
+  // The same lines, and the same errors, from a BGZF file mapped into memory
+  // and read with fread() (on 1 and 4 threads, with chunks of a few blocks)
+  {
+    auto read_all = [](const std::string& path, size_t bs, int nt, bool map) {
+      LineReader r(path, bs, nt, map);
+      std::vector<std::string> lines;
+      const char* line;
+      size_t len;
+      while (r.next(line, len)) lines.emplace_back(line, len);
+      return lines;
+    };
+    const std::vector<std::string> ref = read_all(plain_path, 1 << 23, 1, true);
+    for (int nt : {1, 4}) {
+      for (size_t bs : {size_t(1) << 23, size_t(700)}) {
+        for (bool map : {true, false}) {
+          CHECK(read_all(bgzf_path, bs, nt, map) == ref);
+        }
+      }
+    }
+    std::string trunc = write_bgzf_file("trunc2.vcf.gz", text, 512);
+    // (within the last data block, and within the end-of-file block)
+    const size_t full = std::filesystem::file_size(trunc);
+    for (size_t cut : {full - 40, full - 10, size_t(30)}) {
+      std::filesystem::resize_file(trunc, cut);
+      for (bool map : {true, false}) {
+        CHECK_ERROR(read_all(trunc, 1 << 23, 4, map), "BGZF");
+      }
+    }
   }
 }
