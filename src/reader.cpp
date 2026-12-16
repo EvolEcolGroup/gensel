@@ -268,6 +268,9 @@ bool InputReader::next_chromosome(ChromData& cd) {
   copies_.clear();
   cd.n_groups = static_cast<int>(L_.pops.size());
   cd.nrow = static_cast<size_t>(L_.nrow);
+  // (the pages of the genotype matrix are made ready ahead of the copies
+  // by all the threads)
+  cd.geno.set_threads(opt_.threads);
   if (done_) return false;
 
   const int G = cd.n_groups;

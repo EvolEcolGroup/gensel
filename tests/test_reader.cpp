@@ -330,6 +330,80 @@ TEST(reader_genetic_map) {
   CHECK_ERROR(m.start(), "listed more than once");
 }
 
+// The map is the same, and its errors too, whatever the threads that parse
+// it and the chunks it is read in (plain and bgzipped files)
+TEST(genetic_map_threads_and_chunks) {
+  // two chromosomes, the second not sorted by position, with comments,
+  // blank lines, and tabs and spaces between the fields
+  std::string text = "# chromosome id cM bp\n";
+  std::vector<std::pair<long long, double>> rows1, rows2;
+  for (int i = 0; i < 12000; i++) {
+    long long pos = 1000 + 37LL * i;
+    // (the genetic position as written, and as read back)
+    const std::string gs = format_double(0.001 * i);
+    double g = 0;
+    parse_double(gs, g);
+    rows1.emplace_back(pos, g);
+    text += "1\tr" + std::to_string(i) + (i % 3 ? " " : "\t") + gs + " " +
+            std::to_string(pos) + "\n";
+    if (i % 1000 == 0) text += "\n";
+  }
+  for (int i = 0; i < 9000; i++) {
+    // positions 500 + 11 k in the order k = 0, 8999, 1, 8998, ...
+    int k = (i % 2) ? 8999 - i / 2 : i / 2;
+    long long pos = 500 + 11LL * k;
+    const std::string gs = format_double(0.002 * k);
+    double g = 0;
+    parse_double(gs, g);
+    rows2.emplace_back(pos, g);
+    text += "2 s" + std::to_string(k) + " " + gs + " " +
+            std::to_string(pos) + "\n";
+  }
+  const std::string plain = write_file("big.map", text);
+  const std::string bgzf = write_bgzf_file("big.map.gz", text);
+  for (const std::string& path : {plain, bgzf}) {
+    for (int threads : {1, 4}) {
+      for (size_t buf : {static_cast<size_t>(1) << 12,
+                         static_cast<size_t>(1) << 18,
+                         static_cast<size_t>(1) << 23}) {
+        GeneticMap m;
+        m.load(path, threads, buf);
+        CHECK_EQ(m.size(), rows1.size() + rows2.size());
+        bool same = true;
+        double g;
+        for (const auto& r : rows1) {
+          same = same && m.lookup("1", r.first, g) && g == r.second;
+        }
+        for (const auto& r : rows2) {
+          same = same && m.lookup("2", r.first, g) && g == r.second;
+        }
+        CHECK(same);
+        CHECK(!m.lookup("2", 501, g));
+        CHECK(!m.lookup("3", 500, g));
+      }
+    }
+  }
+  // the first error in the file, with its line number, whatever the chunks
+  // and threads (a later error is not reported)
+  std::string bad = text;
+  size_t at = 0;
+  for (int line = 1; line < 15001; line++) at = bad.find('\n', at) + 1;
+  bad.insert(at, "1 bad x 99999999\n");
+  bad += "1 c 0.5\n";
+  const std::string bad_plain = write_file("bad.map", bad);
+  const std::string bad_bgzf = write_bgzf_file("bad.map.gz", bad);
+  for (const std::string& path : {bad_plain, bad_bgzf}) {
+    for (int threads : {1, 4}) {
+      for (size_t buf : {static_cast<size_t>(1) << 12,
+                         static_cast<size_t>(1) << 23}) {
+        GeneticMap m;
+        CHECK_ERROR(m.load(path, threads, buf),
+                    ", line 15001: invalid genetic position 'x'");
+      }
+    }
+  }
+}
+
 TEST(reader_two_files) {
   std::vector<std::string> sa = {"a1", "a2"}, sb = {"b1", "b2", "b3"};
   std::string va = write_file("xa.vcf", vcf_header(sa) +

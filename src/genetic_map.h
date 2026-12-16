@@ -14,8 +14,11 @@ namespace gensel {
 class GeneticMap {
  public:
   // read the map; throws an Error if a row is invalid, if a position is
-  // listed twice, or if genetic positions decrease along a chromosome
-  void load(const std::string& path);
+  // listed twice, or if genetic positions decrease along a chromosome. The
+  // lines of each chunk of the file (buffer_size bytes, as LineReader) are
+  // parsed by n_threads threads; the errors are the same with any number.
+  void load(const std::string& path, int n_threads = 1,
+            size_t buffer_size = static_cast<size_t>(1) << 23);
   // genetic position of a site (false if the site is not in the map)
   bool lookup(const std::string& chrom, long long pos, double& gpos) const;
   size_t size() const { return n_; }
