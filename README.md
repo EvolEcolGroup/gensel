@@ -13,6 +13,9 @@ Burrows-Wheeler transform, so that the cost of a scan is linear in the
 number of haplotypes and loci and does not depend on how far EHH extends
 from each core.
 
+A full description of the algorithm and implementation is found in
+[Han & Manica (2026)](https://www.biorxiv.org/content/10.64898/2026.12.15.774234v1).
+
 `gensel` is the command line front end of
 [tidygensel](https://github.com/EvolEcolGroup/tidygensel), the R package
 that computes the same statistics on the `gen_tibble` objects of
@@ -231,9 +234,13 @@ example data in `tests/data` are the example data distributed with selscan
 
 ## Citation
 
-If you use `gensel`, please cite selscan, whose definitions and conventions
-it follows:
+If you use `gensel`, please cite the paper describing its algorithm and
+implementation, as well as selscan, whose definitions and conventions it
+follows:
 
+- Han J-X, Manica A (2026) tidygensel and gensel: exact EHH-based selection
+  scans with the positional Burrows-Wheeler transform. bioRxiv.
+  <https://www.biorxiv.org/content/10.64898/2026.12.15.774234v1>
 - Rahman A, Smith TQ, Szpiech ZA (2026) Selection scans and downstream
   analysis with selscan. Human Population Genetics and Genomics 6(2): 0005.
   <https://doi.org/10.47248/hpgg2606020005>
@@ -245,6 +252,9 @@ it follows:
 
 ## References
 
+- Han J-X, Manica A (2026) tidygensel and gensel: exact EHH-based selection
+  scans with the positional Burrows-Wheeler transform. bioRxiv.
+  <https://www.biorxiv.org/content/10.64898/2026.12.15.774234v1>
 - Rahman A, Smith TQ, Szpiech ZA (2026) Selection scans and downstream
   analysis with selscan. Human Population Genetics and Genomics 6(2): 0005.
   <https://doi.org/10.47248/hpgg2606020005>
