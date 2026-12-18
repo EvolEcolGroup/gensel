@@ -138,6 +138,11 @@ TEST(reader_populations) {
   CHECK_EQ(s.layout.n_not_in_pops, 1u);       // s4
   CHECK_EQ(s.layout.n_pops_absent, 1u);       // zz
   CHECK_EQ(s.layout.row_of_sample[3], -1);
+  // the rows are numbered population by population: s1, s3 (p1), then s2
+  CHECK_EQ(s.layout.row_of_sample[0], 0);
+  CHECK_EQ(s.layout.row_of_sample[2], 1);
+  CHECK_EQ(s.layout.row_of_sample[1], 2);
+  CHECK(s.layout.row_group == std::vector<int>({0, 0, 1}));
   ChromData cd;
   CHECK(s.reader->next_chromosome(cd));
   // site a: p1 has 3/4 alternate alleles, p2 0/2; site b: p1 0/4, p2 2/2
@@ -754,6 +759,11 @@ TEST(layout_and_roles_mixed) {
   CHECK_EQ(s.layout.xp_b, 2);
   CHECK_EQ(s.layout.n_roles, 4);
   CHECK_EQ(s.layout.xp_slot, 3);
+  // the rows of the XP pair come first (A, then B), then those of C
+  CHECK(s.layout.row_of_sample == std::vector<int>({0, 1, 2, 3}));
+  CHECK(s.layout.row_group == std::vector<int>({1, 1, 2, 0}));
+  CHECK(s.layout.pops[0].rows == std::vector<int>({3}));
+  CHECK(s.layout.pops[1].rows == std::vector<int>({0, 1}));
   ChromData cd;
   CHECK(s.reader->next_chromosome(cd));
   CHECK_EQ(cd.n_sites(), 3u);
