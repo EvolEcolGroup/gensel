@@ -1133,6 +1133,19 @@ void count_alleles(const unsigned char* col, const std::vector<GroupRun>& runs,
   }
 }
 
+#if defined(__SSE2__)
+// the 32 bits of x moved to the even bits of a word (bit j to bit 2 j)
+static inline uint64_t spread_even(uint32_t x32) {
+  uint64_t x = x32;
+  x = (x | (x << 16)) & 0x0000FFFF0000FFFFULL;
+  x = (x | (x << 8)) & 0x00FF00FF00FF00FFULL;
+  x = (x | (x << 4)) & 0x0F0F0F0F0F0F0F0FULL;
+  x = (x | (x << 2)) & 0x3333333333333333ULL;
+  x = (x | (x << 1)) & 0x5555555555555555ULL;
+  return x;
+}
+#endif
+
 void pack_column(const unsigned char* col, size_t nrow, uint64_t* out) {
   // the two bits of each genotype byte, the first allele in the lower bit:
   // G_00 -> 00, G_01 -> 0 then 1, G_11 -> 11, G_MISSING -> 00 (marked in the
@@ -1140,7 +1153,30 @@ void pack_column(const unsigned char* col, size_t nrow, uint64_t* out) {
   // index is masked so that no byte can read outside the table)
   static constexpr uint64_t pair[8] = {0, 2, 3, 0, 1, 0, 0, 0};
   const size_t n_words = packed_words(nrow);
-  for (size_t w = 0; w < n_words; w++) {
+  size_t w = 0;
+#if defined(__SSE2__)
+  // the words of 32 rows, 16 rows at a time: the first allele is 1 in
+  // G_11 and G_10, the second in G_01 and G_11; their bits (movemask), moved
+  // to the even and the odd bits of the word
+  {
+    const __m128i g01 = _mm_set1_epi8(G_01), g11 = _mm_set1_epi8(G_11),
+                  g10 = _mm_set1_epi8(G_10);
+    for (; 32 * w + 32 <= nrow; w++) {
+      uint32_t first = 0, second = 0;
+      for (int half = 0; half < 2; half++) {
+        const __m128i v = _mm_loadu_si128(
+          reinterpret_cast<const __m128i*>(col + 32 * w + 16 * half));
+        const __m128i is11 = _mm_cmpeq_epi8(v, g11);
+        first |= static_cast<uint32_t>(_mm_movemask_epi8(
+          _mm_or_si128(is11, _mm_cmpeq_epi8(v, g10)))) << (16 * half);
+        second |= static_cast<uint32_t>(_mm_movemask_epi8(
+          _mm_or_si128(is11, _mm_cmpeq_epi8(v, g01)))) << (16 * half);
+      }
+      out[w] = spread_even(first) | (spread_even(second) << 1);
+    }
+  }
+#endif
+  for (; w < n_words; w++) {
     // the 32 rows of word w
     const size_t r0 = 32 * w;
     const size_t n = std::min<size_t>(32, nrow - r0);
