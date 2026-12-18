@@ -1,9 +1,12 @@
 # gensel: summary
 
-Updated 2026-12-18 (laptopX1gen14). One section: the package's issue in
-dramanica/claude_jobs, with the single list of its tasks.
+Updated 2026-12-18 (laptopX1gen14). gensel's jobs are tracked in
+tidygensel's issue, dramanica/claude_jobs#6 (Andrea, 2026-12-18): its items
+there start with "gensel packed genotypes", and are added to that issue's
+body by hand (not with `sync_issue.py`, which would replace tidygensel's
+items).
 
-## gensel: dramanica/claude_jobs (no issue yet)
+## gensel packed genotypes: dramanica/claude_jobs#6 (shared with tidygensel)
 
 gensel, the standalone C++ program that runs tidygensel's EHH kernel on VCF
 files: packed-bit genotype storage.
