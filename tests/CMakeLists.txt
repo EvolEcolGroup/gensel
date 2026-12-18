@@ -55,6 +55,25 @@ regression_test(regression_xpnsl_unphased
   "xpnsl|${IN}|--unphased|--threads|3|--min-chunk|100|--out|${W}/r"
   "${W}/r.xpnsl.tsv" "${D}/expected/xpnsl_unphased.tsv.gz")
 
+# several statistics in one run (gensel ihs,nsl,ihh12): each output must be
+# byte-identical to that of the statistic's own run
+function(multi_test name stats args map_args nsl_ext pops)
+  add_test(NAME ${name}
+           COMMAND "${CMAKE_COMMAND}" -DGENSEL=$<TARGET_FILE:gensel>
+                   "-DSTATS=${stats}" "-DARGS=${args}"
+                   "-DMAP_ARGS=${map_args}" "-DNSL_EXT=${nsl_ext}"
+                   "-DPOPS=${pops}" "-DW=${W}/${name}"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/run_multi.cmake")
+endfunction()
+set(MAP "--map|${D}/example.map.gz")
+multi_test(multi_ihs_nsl_ihh12 "ihs|nsl|ihh12" "${IN}|--threads|2"
+  "${MAP}" "50" "pop1|pop2")
+multi_test(multi_unphased_pmap "nsl|ihs" "${IN}|--unphased|--maf|0.1|--alt|--trunc-ok"
+  "--pmap" "" "pop1|pop2")
+multi_test(multi_xp "xpehh|xpnsl"
+  "${IN}|--pop-a|pop2|--pop-b|pop1|--threads|3|--min-chunk|100"
+  "${MAP}" "" "")
+
 # end-to-end comparison with tidygensel (needs R with the tidygensel and
 # tidypopgen packages; set R_LIBS if they are in a private library)
 option(GENSEL_E2E_TESTS "Compare gensel with tidygensel (needs R)" OFF)

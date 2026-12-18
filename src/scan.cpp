@@ -64,9 +64,14 @@ struct OutputSummary {
   std::array<size_t, ehh::n_locus_status> status{}; // loci by status
 };
 
+// One run: one or several statistics (Options::stats), each with its own
+// outputs (one per population, or one for XP) and its own log; the
+// statistics share the reading of the input and the pass over each
+// chromosome (ehh::run_scan() with one ScanParams per statistic).
 class Analysis {
  public:
-  Analysis(const Options& opt, Log& log) : opt_(opt), log_(log) {}
+  Analysis(const Options& opt, std::vector<Log>& logs)
+    : opt_(opt), logs_(logs) {}
   void run();
 
  private:
@@ -75,55 +80,66 @@ class Analysis {
   void progress(const std::string& s) {
     if (!opt_.quiet) std::cerr << "[gensel] " << s << std::endl;
   }
+  // a line in the log of every statistic
+  void line(const std::string& s) {
+    for (Log& l : logs_) l.line(s);
+  }
 
   const Options& opt_;
-  Log& log_;
+  std::vector<Log>& logs_;     // one per statistic
   SampleLayout L_;
   bool phased_ = true;
-  ehh::ScanParams params_{};
+  std::vector<ehh::ScanParams> params_; // one per statistic
   ehh::ByteCode code_ = make_byte_code();
+  // the outputs: statistic s, population o at s * n_pop_ + o
+  size_t n_pop_ = 0;
   std::vector<std::unique_ptr<ResultWriter>> writers_;
   std::vector<OutputSummary> summary_;
-  std::vector<std::string> out_names_; // population of each output
+  std::vector<std::string> out_names_; // population of each output (o)
 };
 
 void Analysis::open_outputs() {
-  // the columns of tidygensel's tibbles, in the same order
-  std::vector<std::string> columns = {"name", "chromosome", "position"};
-  for (const std::string& c : ehh::freq_columns(opt_.stat)) {
-    columns.push_back(c);
+  n_pop_ = opt_.is_xp() ? 1 : L_.pops.size();
+  for (size_t o = 0; o < n_pop_; o++) {
+    out_names_.push_back(opt_.is_xp() ? "" : L_.pops[o].name);
   }
-  for (const std::string& c : ehh::value_columns(opt_.stat, phased_)) {
-    columns.push_back(c);
+  for (size_t s = 0; s < opt_.stats.size(); s++) {
+    const Stat st = opt_.stats[s];
+    // the columns of tidygensel's tibbles, in the same order
+    std::vector<std::string> columns = {"name", "chromosome", "position"};
+    for (const std::string& c : ehh::freq_columns(st)) {
+      columns.push_back(c);
+    }
+    for (const std::string& c : ehh::value_columns(st, phased_)) {
+      columns.push_back(c);
+    }
+    columns.push_back(ehh::std_column(st));
+    columns.push_back("status");
+    for (size_t o = 0; o < n_pop_; o++) {
+      const std::string& pop = out_names_[o];
+      std::string path = opt_.out + (pop.empty() ? "" : "." + pop) + "." +
+                         opt_.commands[s] + ".tsv";
+      writers_.emplace_back(new ResultWriter(path, columns));
+    }
   }
-  columns.push_back(ehh::std_column(opt_.stat));
-  columns.push_back("status");
-  size_t n_out = opt_.is_xp() ? 1 : L_.pops.size();
-  for (size_t o = 0; o < n_out; o++) {
-    std::string pop = opt_.is_xp() ? "" : L_.pops[o].name;
-    std::string path = opt_.out + (pop.empty() ? "" : "." + pop) + "." +
-                       opt_.command + ".tsv";
-    writers_.emplace_back(new ResultWriter(path, columns));
-    out_names_.push_back(pop);
-  }
-  summary_.resize(n_out);
+  summary_.resize(writers_.size());
 }
 
 void Analysis::scan_chromosome(ChromData& cd) {
   const bool xp = opt_.is_xp();
   const int G = cd.n_groups;
   const size_t n_sites = cd.n_sites();
-  const size_t n_out = writers_.size();
-  const int vpd = ehh::values_per_direction(params_);
+  const size_t n_out = n_pop_;
+  const size_t n_stat = params_.size();
 
   // one task per population (single-population statistics), or one task
-  // for the pair of populations (XP)
-  std::vector<ehh::ScanTask> tasks;
+  // for the pair of populations (XP), with the outputs of every statistic
+  std::vector<ehh::MultiScanTask> tasks;
   std::vector<int> task_of_out(n_out, -1);
   std::vector<std::vector<int>> site_row(n_out);
   std::vector<std::vector<unsigned char>> core(n_out);
   for (size_t o = 0; o < n_out; o++) {
-    ehh::ScanTask t{};
+    ehh::MultiScanTask t{};
     if (xp) {
       for (int g = 0; g < 2; g++) {
         for (int r : L_.pops[g].rows) {
@@ -154,15 +170,21 @@ void Analysis::scan_chromosome(ChromData& cd) {
     tasks.push_back(std::move(t));
   }
 
-  // preallocated outputs of the core
-  std::vector<std::vector<double>> out(tasks.size());
-  std::vector<std::vector<int>> status(tasks.size());
+  // preallocated outputs of the core: statistic s of task i at
+  // i * n_stat + s
+  std::vector<std::vector<double>> out(tasks.size() * n_stat);
+  std::vector<std::vector<int>> status(tasks.size() * n_stat);
   for (size_t i = 0; i < tasks.size(); i++) {
     size_t n = tasks[i].cols.size();
-    out[i].assign(n * 2 * vpd, NA);
-    status[i].assign(n * 2, 0);
-    tasks[i].out = out[i].data();
-    tasks[i].status = status[i].data();
+    tasks[i].outputs.resize(n_stat);
+    for (size_t s = 0; s < n_stat; s++) {
+      const int vpd = ehh::values_per_direction(params_[s]);
+      const size_t j = i * n_stat + s;
+      out[j].assign(n * 2 * vpd, NA);
+      status[j].assign(n * 2, 0);
+      tasks[i].outputs[s].out = out[j].data();
+      tasks[i].outputs[s].status = status[j].data();
+    }
     tasks[i].error = 0;
   }
   if (!tasks.empty()) {
@@ -176,38 +198,45 @@ void Analysis::scan_chromosome(ChromData& cd) {
   }
 
   // results: the value columns and the status of each locus. Each output
-  // (a population) has its own writer and summary, so the outputs are
-  // formatted in parallel: in serial code this took as long as the scan
-  // with many populations (the 26 populations of a human chromosome 19).
-  const size_t n_values = ehh::n_value_columns(opt_.stat, phased_);
+  // (a statistic and a population) has its own writer and summary, so the
+  // outputs are formatted in parallel: in serial code this took as long as
+  // the scan with many populations (the 26 populations of a human
+  // chromosome 19).
+  const size_t n_w = writers_.size();
   std::exception_ptr failure;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic) num_threads(opt_.threads) if (n_out > 1)
+#pragma omp parallel for schedule(dynamic) num_threads(opt_.threads) if (n_w > 1)
 #endif
-  for (size_t o = 0; o < n_out; o++) {
+  for (size_t w = 0; w < n_w; w++) {
    try {
+    const size_t s = w / n_out;   // the statistic
+    const size_t o = w % n_out;   // the population
+    const Stat stat = opt_.stats[s];
+    const int vpd = ehh::values_per_direction(params_[s]);
+    const size_t n_values = ehh::n_value_columns(stat, phased_);
     std::vector<double> values_(n_values), down(vpd), up(vpd);
     std::string row_;
     int ti = task_of_out[o];
     size_t n = (ti >= 0) ? tasks[ti].cols.size() : 0;
-    OutputSummary& sm = summary_[o];
+    const size_t j = (ti >= 0) ? static_cast<size_t>(ti) * n_stat + s : 0;
+    OutputSummary& sm = summary_[w];
     for (size_t k = 0; k < n_sites; k++) {
       int r = site_row[o][k];
       int ls;
       if (r >= 0) {
-        const double* v = out[ti].data();
-        const int* st = status[ti].data();
+        const double* v = out[j].data();
+        const int* st = status[j].data();
         for (int j = 0; j < vpd; j++) {
           down[j] = v[j * n + r];
           up[j] = v[(vpd + j) * n + r];
         }
-        ls = ehh::locus_result(opt_.stat, phased_, down.data(), up.data(),
+        ls = ehh::locus_result(stat, phased_, down.data(), up.data(),
                                st[r], st[n + r], NA, values_.data());
         sm.used++;
         sm.cores += core[o][k];
       } else {
         // not used in this population: not a core
-        ls = ehh::locus_result(opt_.stat, phased_, nullptr, nullptr,
+        ls = ehh::locus_result(stat, phased_, nullptr, nullptr,
                                ehh::ST_NOT_CORE, ehh::ST_NOT_CORE, NA,
                                values_.data());
       }
@@ -242,7 +271,7 @@ void Analysis::scan_chromosome(ChromData& cd) {
         append_double(row_, x);
       }
       // the score is the last value column
-      writers_[o]->add(row_, label, values_.back(), f_std);
+      writers_[w]->add(row_, label, values_.back(), f_std);
     }
    } catch (...) {
 #ifdef _OPENMP
@@ -256,10 +285,10 @@ void Analysis::scan_chromosome(ChromData& cd) {
 
 void Analysis::run() {
   auto t0 = std::chrono::steady_clock::now();
-  log_.line(version_string());
-  log_.line("command: " + opt_.command_line);
-  log_.line("started: " + now_string());
-  log_.line("");
+  line(version_string());
+  line("command: " + opt_.command_line);
+  line("started: " + now_string());
+  line("");
 
   VcfFile vcf(opt_.vcf, 1 << 23, opt_.threads);
   std::unique_ptr<VcfFile> ref;
@@ -268,33 +297,45 @@ void Analysis::run() {
   }
   L_ = make_layout(opt_, vcf.samples(), ref ? &ref->samples() : nullptr);
 
-  log_.line("statistic: " + stat_name(opt_.stat));
-  log_.line("input:");
-  log_.line("  vcf: " + opt_.vcf + " (" + std::to_string(L_.n_vcf_samples) +
+  for (size_t s = 0; s < opt_.stats.size(); s++) {
+    std::string st = "statistic: " + stat_name(opt_.stats[s]);
+    if (opt_.stats.size() > 1) {
+      // (the others of the run)
+      std::string others;
+      for (size_t t = 0; t < opt_.stats.size(); t++) {
+        if (t != s) others += (others.empty() ? "" : ", ") +
+                              stat_name(opt_.stats[t]);
+      }
+      st += " (computed with " + others + ")";
+    }
+    logs_[s].line(st);
+  }
+  line("input:");
+  line("  vcf: " + opt_.vcf + " (" + std::to_string(L_.n_vcf_samples) +
             " samples)");
   if (ref) {
-    log_.line("  vcf-ref: " + opt_.vcf_ref + " (" +
+    line("  vcf-ref: " + opt_.vcf_ref + " (" +
               std::to_string(L_.n_vcf_ref_samples) + " samples)");
   }
   if (!opt_.pops_file.empty()) {
-    log_.line("  pops: " + opt_.pops_file);
-    log_.line("  samples of the VCF not in --pops (not analysed): " +
+    line("  pops: " + opt_.pops_file);
+    line("  samples of the VCF not in --pops (not analysed): " +
               std::to_string(L_.n_not_in_pops));
     if (L_.n_pops_absent > 0) {
       std::string ex;
       for (const std::string& s : L_.absent_examples) ex += " " + s;
-      log_.line("  samples of --pops absent from the VCF: " +
+      line("  samples of --pops absent from the VCF: " +
                 std::to_string(L_.n_pops_absent) + " (e.g." + ex + ")");
     }
   }
   if (opt_.is_xp()) {
-    log_.line("  population A: " + L_.pops[0].name + " (" +
+    line("  population A: " + L_.pops[0].name + " (" +
               std::to_string(L_.pops[0].rows.size()) + " samples)");
-    log_.line("  population B: " + L_.pops[1].name + " (" +
+    line("  population B: " + L_.pops[1].name + " (" +
               std::to_string(L_.pops[1].rows.size()) + " samples)");
   } else {
     for (const Population& p : L_.pops) {
-      log_.line("  population " + (p.name.empty() ? "(all samples)" : p.name) +
+      line("  population " + (p.name.empty() ? "(all samples)" : p.name) +
                 ": " + std::to_string(p.rows.size()) + " samples");
     }
   }
@@ -302,15 +343,18 @@ void Analysis::run() {
   GeneticMap map;
   if (opt_.uses_map()) {
     if (opt_.pmap) {
-      log_.line("  distances: physical positions in Mb (--pmap)");
+      line("  distances: physical positions in Mb (--pmap)");
     } else {
       map.load(opt_.map_file, opt_.threads);
-      log_.line("  genetic map: " + opt_.map_file + " (" +
+      line("  genetic map: " + opt_.map_file + " (" +
                 std::to_string(map.size()) + " sites)");
     }
-  } else {
-    log_.line("  distances: one unit per locus (" + stat_name(opt_.stat) +
-              ")");
+  }
+  for (size_t s = 0; s < opt_.stats.size(); s++) {
+    if (!Options::uses_map(opt_.stats[s])) {
+      logs_[s].line("  distances: one unit per locus (" +
+                    stat_name(opt_.stats[s]) + ")");
+    }
   }
 
   InputReader reader(opt_, L_, vcf, ref.get(), opt_.pmap ? nullptr : &map);
@@ -320,7 +364,7 @@ void Analysis::run() {
     auto tc = std::chrono::steady_clock::now();
     if (first) {
       // the phasing is decided on the first chromosome
-      if (opt_.stat == Stat::IHH12) {
+      if (opt_.has(Stat::IHH12)) {
         phased_ = true;
       } else if (opt_.unphased) {
         phased_ = false;
@@ -328,7 +372,10 @@ void Analysis::run() {
         phased_ = !reader.unphased_seen();
       }
       reader.set_phased(phased_);
-      params_ = ehh::scan_params(opt_.stat, phased_, opt_.scan_options());
+      params_.clear();
+      for (Stat st : opt_.stats) {
+        params_.push_back(ehh::scan_params(st, phased_, opt_.scan_options(st)));
+      }
       open_outputs();
       first = false;
       std::string how;
@@ -341,11 +388,16 @@ void Analysis::run() {
         how = "unphased statistics (unphased genotypes found, first: " +
               reader.unphased_where() + ")";
       }
-      log_.line("  phasing: " + how);
-      progress(stat_name(opt_.stat) + ": " + how);
+      line("  phasing: " + how);
+      std::string names;
+      for (Stat st : opt_.stats) {
+        names += (names.empty() ? "" : ", ") + stat_name(st);
+      }
+      progress(names + ": " + how);
     }
-    std::vector<size_t> before(summary_.size());
-    for (size_t o = 0; o < summary_.size(); o++) {
+    // (the progress reports the scores of the first statistic)
+    std::vector<size_t> before(n_pop_);
+    for (size_t o = 0; o < n_pop_; o++) {
       before[o] = summary_[o].status[ehh::LS_OK];
     }
     scan_chromosome(cd);
@@ -354,7 +406,8 @@ void Analysis::run() {
     std::string msg = "chromosome " + cd.name + ": " +
                       std::to_string(cd.n_sites()) + " biallelic SNPs, " +
                       std::to_string(cd.ncol) + " used; scored:";
-    for (size_t o = 0; o < summary_.size(); o++) {
+    if (opt_.stats.size() > 1) msg += " (" + stat_name(opt_.stat) + ")";
+    for (size_t o = 0; o < n_pop_; o++) {
       if (!out_names_[o].empty()) msg += " " + out_names_[o];
       msg += " " + std::to_string(summary_[o].status[ehh::LS_OK] - before[o]);
     }
@@ -367,51 +420,56 @@ void Analysis::run() {
   }
   cd.geno.release();
 
-  log_.line("");
-  log_.line("parameters:");
-  if (!opt_.is_xp()) {
-    log_.line("  maf: " + format_double(opt_.maf));
-    log_.line("  keep-low-freq: " + yes_no(opt_.keep_low_freq));
+  line("");
+  line("parameters:");
+  for (size_t s = 0; s < opt_.stats.size(); s++) {
+    const Stat st = opt_.stats[s];
+    Log& lg = logs_[s];
+    if (!opt_.is_xp()) {
+      lg.line("  maf: " + format_double(opt_.maf));
+      lg.line("  keep-low-freq: " + yes_no(opt_.keep_low_freq));
+    }
+    if (st != Stat::NSL) {
+      lg.line("  cutoff: " + format_double(opt_.cutoff));
+    }
+    // (in loci for the statistics without distances, nSL and XP-nSL)
+    const bool bp = Options::uses_map(st);
+    lg.line("  max-extend: " +
+            format_double(bp ? opt_.max_extend : opt_.max_extend_nsl) +
+            (bp ? " bp" : " loci"));
+    lg.line("  gap-scale: " + format_double(opt_.gap_scale));
+    lg.line("  max-gap: " + format_double(opt_.max_gap));
+    lg.line("  trunc-ok: " + yes_no(opt_.trunc_ok));
+    if (st != Stat::IHH12) lg.line("  alt: " + yes_no(opt_.alt));
+    if (ehh::standardised_in_bins(st)) {
+      lg.line("  bins: " + std::to_string(opt_.bins));
+    } else {
+      lg.line("  standardisation: genome-wide");
+    }
   }
-  if (opt_.stat != Stat::NSL) {
-    log_.line("  cutoff: " + format_double(opt_.cutoff));
-  }
-  // (in loci for the statistics without distances, nSL and XP-nSL)
-  log_.line("  max-extend: " + format_double(opt_.max_extend) +
-            (opt_.uses_map() ? " bp" : " loci"));
-  log_.line("  gap-scale: " + format_double(opt_.gap_scale));
-  log_.line("  max-gap: " + format_double(opt_.max_gap));
-  log_.line("  trunc-ok: " + yes_no(opt_.trunc_ok));
-  if (opt_.stat != Stat::IHH12) log_.line("  alt: " + yes_no(opt_.alt));
-  if (ehh::standardised_in_bins(opt_.stat)) {
-    log_.line("  bins: " + std::to_string(opt_.bins));
-  } else {
-    log_.line("  standardisation: genome-wide");
-  }
-  log_.line("  min-bin-size: " + std::to_string(opt_.min_bin_size));
-  log_.line("  threads: " + std::to_string(opt_.threads));
+  line("  min-bin-size: " + std::to_string(opt_.min_bin_size));
+  line("  threads: " + std::to_string(opt_.threads));
 
   const ReadStats& rs = reader.stats();
-  log_.line("");
-  log_.line("sites:");
-  log_.line("  records read: " + std::to_string(rs.records));
-  log_.line("  skipped, not biallelic SNPs: " + std::to_string(rs.not_snp));
+  line("");
+  line("sites:");
+  line("  records read: " + std::to_string(rs.records));
+  line("  skipped, not biallelic SNPs: " + std::to_string(rs.not_snp));
   if (opt_.skip_missing_sites) {
-    log_.line("  skipped, missing genotypes: " + std::to_string(rs.missing));
+    line("  skipped, missing genotypes: " + std::to_string(rs.missing));
   }
   if (opt_.skip_duplicates) {
-    log_.line("  skipped, duplicated positions: " +
+    line("  skipped, duplicated positions: " +
               std::to_string(rs.duplicates));
   }
-  log_.line("  biallelic SNPs retained: " + std::to_string(rs.sites) +
+  line("  biallelic SNPs retained: " + std::to_string(rs.sites) +
             " on " + std::to_string(rs.chromosomes) + " chromosome(s)");
-  log_.line("  stored (used by at least one population): " +
+  line("  stored (used by at least one population): " +
             std::to_string(rs.stored));
 
   // standardise and write the outputs
-  log_.line("");
-  log_.line("results:");
-  const bool by_freq = ehh::standardised_in_bins(opt_.stat);
+  line("");
+  line("results:");
   {
     // (each output has its own files: standardised and written in parallel)
     std::exception_ptr failure;
@@ -421,6 +479,8 @@ void Analysis::run() {
 #endif
     for (size_t o = 0; o < n_w; o++) {
       try {
+        const bool by_freq =
+          ehh::standardised_in_bins(opt_.stats[o / n_pop_]);
         writers_[o]->finish(by_freq, opt_.bins, opt_.min_bin_size);
       } catch (...) {
 #ifdef _OPENMP
@@ -431,13 +491,15 @@ void Analysis::run() {
     }
     if (failure) std::rethrow_exception(failure);
   }
-  for (size_t o = 0; o < writers_.size(); o++) {
-    const OutputSummary& sm = summary_[o];
+  for (size_t w = 0; w < writers_.size(); w++) {
+    const size_t o = w % n_pop_;
+    Log& lg = logs_[w / n_pop_];
+    const OutputSummary& sm = summary_[w];
     std::string pop = out_names_[o].empty() ? "" : out_names_[o] + ": ";
-    log_.line("  " + pop + "loci used " + std::to_string(sm.used) +
+    lg.line("  " + pop + "loci used " + std::to_string(sm.used) +
               ", cores " + std::to_string(sm.cores) + ", scored " +
               std::to_string(sm.status[ehh::LS_OK]) + ", standardised " +
-              std::to_string(writers_[o]->n_standardised()));
+              std::to_string(writers_[w]->n_standardised()));
     // the cores without a score, by status (all the statuses but not_core
     // and ok, in code order)
     std::string skipped = "    cores without a score:";
@@ -446,9 +508,9 @@ void Analysis::run() {
       skipped += " " + std::string(ehh::locus_status_label(s)) + " " +
                  std::to_string(sm.status[s]);
     }
-    log_.line(skipped);
-    log_.line("    output: " + writers_[o]->path() + " (" +
-              std::to_string(writers_[o]->n_rows()) + " rows)");
+    lg.line(skipped);
+    lg.line("    output: " + writers_[w]->path() + " (" +
+              std::to_string(writers_[w]->n_rows()) + " rows)");
   }
   // the outputs get their final names only once all of them are written
   for (auto& w : writers_) w->commit();
@@ -456,29 +518,39 @@ void Analysis::run() {
                   std::chrono::steady_clock::now() - t0).count();
   char tbuf[64];
   std::snprintf(tbuf, sizeof(tbuf), "%.1f", secs);
-  log_.line("");
-  log_.line("finished: " + now_string() + " (" + tbuf + " s)");
+  line("");
+  line("finished: " + now_string() + " (" + tbuf + " s)");
 }
 
 } // namespace
 
 void run_analysis(const Options& opt) {
-  Log log;
-  std::string log_path = opt.out + "." + opt.command + ".log";
+  // one log per statistic, <out>.<statistic>.log
+  std::vector<Log> logs(opt.stats.size());
+  std::vector<std::string> log_paths;
+  for (const std::string& c : opt.commands) {
+    log_paths.push_back(opt.out + "." + c + ".log");
+  }
   try {
-    Analysis a(opt, log);
+    Analysis a(opt, logs);
     a.run();
   } catch (const std::exception& e) {
-    log.line("");
-    log.line(std::string("ERROR: ") + e.what());
-    try {
-      log.write(log_path);
-    } catch (...) {
+    for (size_t s = 0; s < logs.size(); s++) {
+      logs[s].line("");
+      logs[s].line(std::string("ERROR: ") + e.what());
+      try {
+        logs[s].write(log_paths[s]);
+      } catch (...) {
+      }
     }
     throw;
   }
-  log.write(log_path);
-  if (!opt.quiet) std::cerr << "[gensel] log written to " << log_path << "\n";
+  for (size_t s = 0; s < logs.size(); s++) {
+    logs[s].write(log_paths[s]);
+    if (!opt.quiet) {
+      std::cerr << "[gensel] log written to " << log_paths[s] << "\n";
+    }
+  }
 }
 
 } // namespace gensel

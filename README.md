@@ -72,6 +72,17 @@ gensel <statistic> [options]
 with one statistic among `ihs`, `nsl`, `ihh12`, `xpehh` and `xpnsl`, and
 `gensel <statistic> --help` for the options of each.
 
+Several statistics of the same kind (single-population, or
+cross-population) can be computed in one run, given as a comma-separated
+list: `gensel ihs,nsl,ihh12` reads the input once, and the statistics share
+the pass over each chromosome (the positional Burrows-Wheeler transform, the
+larger part of the work), so the run is faster than three runs. Each
+statistic writes the files of its own run (`.tsv` and `.log`), with the same
+results. The options apply to every statistic that takes them, as in a
+combined run of selscan: `--max-extend` is in bp (iHS, iHH12, XP-EHH) and
+`--max-extend-nsl` in loci (nSL, XP-nSL; in a run of only nSL and XP-nSL,
+`--max-extend` is in loci too).
+
 ```sh
 # iHS, with a genetic map, for each population of a sample file
 gensel ihs --vcf chr2.vcf.gz --map chr2.map --pops populations.txt \
@@ -90,6 +101,10 @@ gensel xpnsl --vcf pop1.vcf.gz --vcf-ref pop2.vcf.gz --out results/chr2
 
 # iHH12 (phased data only), physical distances instead of a genetic map
 gensel ihh12 --vcf chr2.vcf.gz --pmap --out results/chr2
+
+# iHS, nSL and iHH12 in one run, nSL extended up to 200 loci
+gensel ihs,nsl,ihh12 --vcf chr2.vcf.gz --map chr2.map --pops populations.txt \
+  --max-extend-nsl 200 --threads 4 --out results/chr2
 ```
 
 ### Input

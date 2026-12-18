@@ -21,11 +21,11 @@
 
 namespace gensel {
 
-ehh::ScanOptions Options::scan_options() const {
+ehh::ScanOptions Options::scan_options(Stat s) const {
   ehh::ScanOptions o;
   o.maf = maf;
   o.cutoff = cutoff;
-  o.max_extend = max_extend;
+  o.max_extend = uses_map(s) ? max_extend : max_extend_nsl;
   o.gap_scale = gap_scale;
   o.max_gap = max_gap;
   o.trunc_ok = trunc_ok;
@@ -74,6 +74,7 @@ const OptionSpec option_specs[] = {
   {"--maf", true, S_SINGLE},
   {"--cutoff", true, S_IHS | S_IHH12 | S_XP},
   {"--max-extend", true, S_ALL},
+  {"--max-extend-nsl", true, S_NSL | S_XPNSL},
   {"--gap-scale", true, S_ALL},
   {"--max-gap", true, S_ALL},
   {"--keep-low-freq", false, S_SINGLE},
@@ -113,6 +114,10 @@ const char* main_usage =
   "  ihh12   integrated haplotype homozygosity pooled (iHH12; phased data)\n"
   "  xpehh   cross-population EHH (XP-EHH)\n"
   "  xpnsl   cross-population nSL (XP-nSL)\n"
+  "\n"
+  "Several statistics of the same kind (single-population, or\n"
+  "cross-population) can be computed in one run, which reads the input\n"
+  "once: give them as a comma-separated list, e.g. 'gensel ihs,nsl,ihh12'.\n"
   "\n"
   "Run 'gensel <statistic> --help' for the options of each statistic.\n"
   "Other options: --help, --version.\n";
@@ -196,7 +201,11 @@ std::string command_usage(Stat s, const std::string& cmd) {
   }
   if (snp_based) {
     u += "  --max-extend <n>      maximum extension, in loci (<= 0: no "
-         "limit) [100]\n";
+         "limit) [100]\n"
+         "  --max-extend-nsl <n>  the same, in a run with statistics whose "
+         "extension\n"
+         "                        is in bp (e.g. ihs,nsl), where --max-extend "
+         "is in bp\n";
   } else {
     u += "  --max-extend <bp>     maximum extension, in bp (<= 0: no limit) "
          "[1000000]\n";
@@ -272,20 +281,38 @@ bool parse_options(int argc, char** argv, Options& opt) {
     std::cout << version_string() << "\n";
     return false;
   }
-  if (!ehh::statistic_from_name(cmd, &opt.stat)) {
-    std::cerr << main_usage;
-    throw Error("unknown statistic '" + cmd + "'");
+  // one statistic, or several separated by commas
+  opt.stats.clear();
+  unsigned bit = 0;
+  for (const std::string& c : split_char(cmd, ',')) {
+    Stat s;
+    if (!ehh::statistic_from_name(c, &s)) {
+      std::cerr << main_usage;
+      throw Error("unknown statistic '" + c + "'");
+    }
+    if (bit & stat_bit(s)) throw Error("statistic " + c + " given twice");
+    if (!opt.stats.empty() && ehh::is_xp(s) != ehh::is_xp(opt.stats[0])) {
+      throw Error("single-population statistics (ihs, nsl, ihh12) and "
+                  "cross-population statistics (xpehh, xpnsl) can not be "
+                  "computed in the same run");
+    }
+    opt.stats.push_back(s);
+    opt.commands.push_back(c);
+    bit |= stat_bit(s);
   }
+  opt.stat = opt.stats[0];
   opt.command = cmd;
-  if (opt.stat == Stat::NSL || opt.stat == Stat::XPNSL) opt.max_extend = 100;
-  unsigned bit = stat_bit(opt.stat);
+  // (an option applies if it applies to any of the statistics)
 
   // collect the options (--name value or --name=value)
   std::map<std::string, std::vector<std::string>> given;
   for (int i = 2; i < argc; i++) {
     std::string a = argv[i];
     if (a == "--help" || a == "-h") {
-      std::cout << command_usage(opt.stat, cmd);
+      for (size_t k = 0; k < opt.stats.size(); k++) {
+        if (k > 0) std::cout << "\n";
+        std::cout << command_usage(opt.stats[k], opt.commands[k]);
+      }
       return false;
     }
     if (a == "--version") {
@@ -345,8 +372,24 @@ bool parse_options(int argc, char** argv, Options& opt) {
   opt.pmap = has("--pmap");
   if (has("--maf")) opt.maf = to_number("--maf", get("--maf"));
   if (has("--cutoff")) opt.cutoff = to_number("--cutoff", get("--cutoff"));
+  // --max-extend is in bp, except in a run of only nSL and XP-nSL, where
+  // it is in loci (as in a run of one of them); --max-extend-nsl is in loci
+  const bool bp_stats = opt.uses_map();
   if (has("--max-extend")) {
-    opt.max_extend = to_number("--max-extend", get("--max-extend"));
+    double v = to_number("--max-extend", get("--max-extend"));
+    if (bp_stats) {
+      opt.max_extend = v;
+    } else {
+      opt.max_extend_nsl = v;
+    }
+  }
+  if (has("--max-extend-nsl")) {
+    if (!bp_stats && has("--max-extend")) {
+      throw Error("--max-extend and --max-extend-nsl can not be used together "
+                  "here (both are in loci)");
+    }
+    opt.max_extend_nsl = to_number("--max-extend-nsl",
+                                   get("--max-extend-nsl"));
   }
   if (has("--gap-scale")) {
     opt.gap_scale = to_number("--gap-scale", get("--gap-scale"));
@@ -356,6 +399,10 @@ bool parse_options(int argc, char** argv, Options& opt) {
   opt.trunc_ok = has("--trunc-ok");
   opt.alt = has("--alt");
   opt.unphased = has("--unphased");
+  if (opt.unphased && opt.has(Stat::IHH12)) {
+    throw Error("--unphased does not apply to ihh12, which needs phased "
+                "data");
+  }
   if (has("--threads")) {
     opt.threads = to_whole("--threads", get("--threads"), 1, 1024);
   }

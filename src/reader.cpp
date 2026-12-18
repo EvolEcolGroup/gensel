@@ -30,7 +30,7 @@ InputReader::InputReader(const Options& opt, const SampleLayout& layout,
   if (ref_ != nullptr) first_row_b_ = consecutive_rows(L_.row_of_sample_ref);
   group_runs_ = group_runs(L_.row_group);
   // iHH12 needs phased data; --unphased accepts any
-  if (opt_.stat == Stat::IHH12) {
+  if (opt_.has(Stat::IHH12)) {
     mode_ = 1;
   } else if (opt_.unphased) {
     mode_ = 2;
@@ -50,7 +50,7 @@ void InputReader::on_unphased(const VcfFile& f, const VcfRecord& rec,
                       site_label(rec.chrom, rec.pos, rec.id);
   }
   if (mode_ == 1) {
-    if (opt_.stat == Stat::IHH12) {
+    if (opt_.has(Stat::IHH12)) {
       throw Error("iHH12 needs phased genotypes, but " + f.where(rec) +
                   " has an unphased genotype ('/') for sample " +
                   f.samples()[sample]);
