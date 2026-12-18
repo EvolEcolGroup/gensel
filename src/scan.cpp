@@ -24,20 +24,6 @@ namespace {
 
 const double NA = std::numeric_limits<double>::quiet_NaN();
 
-// decoding of tidygensel's bytes: 0|0 = 0, 0|1 = 1, 1|1 = 2, missing = 3,
-// 1|0 = 4 (unphased dosages 0, 1, 2 and missing 3)
-ehh::ByteCode make_byte_code() {
-  ehh::ByteCode code;
-  for (int b = 0; b < 256; b++) {
-    code.hap1[b] = code.hap2[b] = code.dosage[b] = -1;
-  }
-  code.hap1[G_00] = 0; code.hap2[G_00] = 0; code.dosage[G_00] = 0;
-  code.hap1[G_01] = 0; code.hap2[G_01] = 1; code.dosage[G_01] = 1;
-  code.hap1[G_11] = 1; code.hap2[G_11] = 1; code.dosage[G_11] = 2;
-  code.hap1[G_10] = 1; code.hap2[G_10] = 0; code.dosage[G_10] = 1;
-  return code;
-}
-
 std::string now_string() {
   std::time_t t = std::time(nullptr);
   char buf[64];
@@ -117,7 +103,6 @@ class Analysis {
   std::vector<Log>& logs_;     // one per run
   SampleLayout L_;
   bool phased_ = true;
-  ehh::ByteCode code_ = make_byte_code();
   std::vector<Unit> units_;
   std::vector<Pass> passes_;
   std::vector<size_t> pass_of_; // the pass of each run
@@ -196,18 +181,16 @@ void Analysis::scan_chromosome(ChromData& cd) {
   std::vector<size_t> n_loci(n_units, 0);
   std::vector<std::vector<std::vector<double>>> out(n_units);
   std::vector<std::vector<std::vector<int>>> status(n_units);
-  // TEMPORARY, until the kernel reads packed genotypes
-  // (dev_notes/packed_genotypes.md): the packed columns expanded back into
-  // the genotype bytes of the byte kernel
-  std::vector<unsigned char> bytes(cd.nrow * cd.ncol);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(opt_.threads) if (opt_.threads > 1)
-#endif
-  for (long c = 0; c < static_cast<long>(cd.ncol); c++) {
-    unpack_column(cd.geno_col(c), cd.missing_mask_col(c), cd.nrow,
-                  bytes.data() + cd.nrow * static_cast<size_t>(c));
-  }
-  ehh::GenotypeMatrix gm{bytes.data(), cd.nrow, cd.ncol};
+  // the packed genotypes (dev_notes/packed_genotypes.md), read by the
+  // kernel as they are
+  ehh::PackedGenotypeMatrix gm;
+  gm.base = cd.ncol > 0 ? cd.geno_col(0) : nullptr;
+  gm.nrow = cd.nrow;
+  gm.ncol = cd.ncol;
+  gm.words_per_col = cd.words_per_col;
+  gm.missing_index = cd.missing_index.data();
+  gm.missing = cd.missing.data();
+  gm.n_masks = cd.missing.size() / mask_words(cd.nrow);
   for (size_t p = 0; p < passes_.size(); p++) {
     const std::vector<ehh::ScanParams>& ps = passes_[p].params;
     const size_t n_stat = ps.size();
@@ -264,7 +247,7 @@ void Analysis::scan_chromosome(ChromData& cd) {
       tasks.push_back(std::move(t));
     }
     if (!tasks.empty()) {
-      int bad = ehh::run_scan(gm, tasks, ps, code_, opt_.threads);
+      int bad = ehh::run_scan(gm, tasks, ps, opt_.threads);
       if (bad != 0) {
         // the reader checks for missing genotypes first
         throw Error("internal error: missing genotype found by the core on "

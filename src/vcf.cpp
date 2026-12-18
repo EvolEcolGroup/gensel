@@ -1169,15 +1169,4 @@ bool missing_mask(const unsigned char* col, size_t nrow, uint64_t* mask) {
   return any != 0;
 }
 
-void unpack_column(const uint64_t* packed, const uint64_t* mask, size_t nrow,
-                   unsigned char* col) {
-  // the byte of each pair of bits (first allele in the lower bit)
-  static constexpr unsigned char byte_of[4] = {G_00, G_10, G_01, G_11};
-  for (size_t r = 0; r < nrow; r++) {
-    const unsigned v = static_cast<unsigned>(packed[r / 32] >> (2 * (r % 32))) & 3u;
-    col[r] = byte_of[v];
-    if (mask != nullptr && ((mask[r / 64] >> (r % 64)) & 1)) col[r] = G_MISSING;
-  }
-}
-
 } // namespace gensel

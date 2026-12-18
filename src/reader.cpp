@@ -231,7 +231,7 @@ void InputReader::commit_site(ChromData& cd, long long pos,
     if (mask != nullptr) {
       const size_t mw = mask_words(cd.nrow);
       cd.missing_index.push_back(
-        static_cast<long long>(cd.missing.size() / mw));
+        static_cast<int64_t>(cd.missing.size() / mw));
       cd.missing.insert(cd.missing.end(), mask, mask + mw);
     } else {
       cd.missing_index.push_back(-1);

@@ -260,10 +260,6 @@ void pack_column(const unsigned char* col, size_t nrow, uint64_t* out);
 // the missing mask of col into mask (mask_words(nrow) words); returns whether
 // any genotype is missing
 bool missing_mask(const unsigned char* col, size_t nrow, uint64_t* mask);
-// the genotype bytes of a packed column (mask: its missing mask, or null if
-// none is missing), the inverse of pack_column() and missing_mask()
-void unpack_column(const uint64_t* packed, const uint64_t* mask, size_t nrow,
-                   unsigned char* col);
 
 } // namespace gensel
 

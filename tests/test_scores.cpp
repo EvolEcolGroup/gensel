@@ -6,9 +6,11 @@
 #include <string>
 #include <vector>
 
+#include "ehh_core.h"
 #include "ehh_results.h"
 #include "options.h"
 #include "test_main.h"
+#include "vcf.h"
 
 using namespace gensel;
 
@@ -214,4 +216,126 @@ TEST(standardise_by_freq_matches_R) {
   CHECK_NEAR(r3[7], 0, 1e-15);
   std::vector<double> r4 = ehh::standardise_by_freq(sc, &fr, 2, 6, NA);
   for (int i = 0; i < 10; i++) CHECK(std::isnan(r4[i]));
+}
+
+// The packed input of the kernel, as gensel calls it (the comparison of the
+// two inputs on every kind of sweep is in tidygensel's tests): the same
+// results as the bytes, missing genotypes outside the task ignored and
+// inside it an error, and the checks of the matrix itself (VAL_MATRIX)
+TEST(kernel_packed_input) {
+  const size_t nrow = 40, ncol = 50;
+  const unsigned char some[4] = {G_00, G_01, G_11, G_10};
+  std::vector<unsigned char> bytes(nrow * ncol);
+  unsigned state = 12345;
+  for (size_t k = 0; k < bytes.size(); k++) {
+    state = state * 1103515245u + 12345u;
+    bytes[k] = some[(state >> 16) & 3];
+  }
+  // missing genotypes in rows 30-39, which the task does not use
+  for (size_t j = 0; j < ncol; j += 7) bytes[nrow * j + 30 + j % 10] = G_MISSING;
+  // the packed copy, with the masks of the columns that have any
+  const size_t wpc = packed_words(nrow), mw = mask_words(nrow);
+  std::vector<uint64_t> words(wpc * ncol), masks;
+  std::vector<int64_t> index(ncol, -1);
+  std::vector<uint64_t> m(mw);
+  for (size_t j = 0; j < ncol; j++) {
+    pack_column(&bytes[nrow * j], nrow, &words[wpc * j]);
+    if (missing_mask(&bytes[nrow * j], nrow, m.data())) {
+      index[j] = static_cast<int64_t>(masks.size() / mw);
+      masks.insert(masks.end(), m.begin(), m.end());
+    }
+  }
+  ehh::PackedGenotypeMatrix pg;
+  pg.base = words.data();
+  pg.nrow = nrow;
+  pg.ncol = ncol;
+  pg.words_per_col = wpc;
+  pg.missing_index = index.data();
+  pg.missing = masks.data();
+  pg.n_masks = masks.size() / mw;
+  CHECK_EQ(pg.n_masks, 8u);
+  // the bytes, with tidygensel's decoding
+  ehh::GenotypeMatrix bg{bytes.data(), nrow, ncol};
+  ehh::ByteCode code;
+  for (int b = 0; b < 256; b++) code.hap1[b] = code.hap2[b] = code.dosage[b] = -1;
+  code.hap1[G_00] = 0; code.hap2[G_00] = 0; code.dosage[G_00] = 0;
+  code.hap1[G_01] = 0; code.hap2[G_01] = 1; code.dosage[G_01] = 1;
+  code.hap1[G_11] = 1; code.hap2[G_11] = 1; code.dosage[G_11] = 2;
+  code.hap1[G_10] = 1; code.hap2[G_10] = 0; code.dosage[G_10] = 1;
+  for (bool phased : {true, false}) {
+    ehh::ScanParams p{};
+    p.stat = 0;
+    p.phased = phased;
+    p.cutoff = 0.05;
+    p.max_extend = 1e6;
+    p.gap_scale = 20000;
+    p.max_gap = 2e5;
+    p.trunc_ok = true;
+    p.alt = false;
+    p.maf = 0.05;
+    p.xp = false;
+    p.min_chunk = 10;
+    const int vpd = ehh::values_per_direction(p);
+    // one task on rows 2-29 and every locus, run with each input
+    auto run = [&](bool packed, std::vector<double>& out,
+                   std::vector<int>& status) {
+      std::vector<ehh::ScanTask> tasks(1);
+      ehh::ScanTask& t = tasks[0];
+      for (size_t r = 2; r < 30; r++) t.rows.push_back(r);
+      for (size_t j = 0; j < ncol; j++) {
+        t.cols.push_back(j);
+        t.pos.push_back(1000.0 * (j + 1));
+        t.gpos.push_back(0.001 * (j + 1));
+        t.is_core.push_back(1);
+      }
+      out.assign(ncol * 2 * vpd, NA);
+      status.assign(ncol * 2, 0);
+      t.out = out.data();
+      t.status = status.data();
+      return packed ? ehh::run_scan(pg, tasks, p, 2)
+                    : ehh::run_scan(bg, tasks, p, code, 2);
+    };
+    std::vector<double> out_b, out_p;
+    std::vector<int> st_b, st_p;
+    CHECK_EQ(run(false, out_b, st_b), 0);
+    CHECK_EQ(run(true, out_p, st_p), 0);
+    CHECK(st_p == st_b);
+    size_t n_ok = 0;
+    for (size_t k = 0; k < out_b.size(); k++) {
+      if (std::isnan(out_b[k])) {
+        CHECK(std::isnan(out_p[k]));
+      } else {
+        CHECK_EQ(out_p[k], out_b[k]);
+        n_ok++;
+      }
+    }
+    CHECK(n_ok > ncol);
+    // a missing genotype in the task (row 5 of column 20): an error
+    masks.resize(masks.size() + mw, 0);
+    masks[masks.size() - mw] = 1ULL << 5;
+    index[20] = static_cast<int64_t>(masks.size() / mw - 1);
+    pg.missing = masks.data();
+    pg.n_masks = masks.size() / mw;
+    CHECK_EQ(run(true, out_p, st_p), 1);
+    masks.resize(masks.size() - mw);
+    index[20] = -1;
+    pg.missing = masks.data();
+    pg.n_masks = masks.size() / mw;
+  }
+  // the checks of the matrix: words_per_col too small for the rows, and a
+  // mask that the matrix does not have
+  std::vector<ehh::ScanTask> none;
+  ehh::ScanParams p{};
+  p.stat = 0; p.phased = true; p.cutoff = 0.05; p.max_extend = 1e6;
+  p.gap_scale = 20000; p.max_gap = 2e5; p.maf = 0.05;
+  std::string msg;
+  CHECK_EQ(ehh::validate_tasks(pg, none, p, &msg), int(ehh::VAL_OK));
+  pg.words_per_col = wpc - 1;
+  CHECK_EQ(ehh::validate_tasks(pg, none, p, &msg), int(ehh::VAL_MATRIX));
+  CHECK(msg.find("words_per_col") != std::string::npos);
+  pg.words_per_col = wpc;
+  index[3] = static_cast<int64_t>(pg.n_masks);
+  CHECK_EQ(ehh::validate_tasks(pg, none, p, &msg), int(ehh::VAL_MATRIX));
+  CHECK(msg.find("missing_index") != std::string::npos);
+  index[3] = -1;
 }

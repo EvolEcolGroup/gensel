@@ -45,7 +45,7 @@ struct ChromData {
   // -1 otherwise (dev_notes/packed_genotypes.md)
   ByteBuffer geno;                      // ncol packed columns
   size_t words_per_col = 0;             // packed_words(nrow)
-  std::vector<long long> missing_index; // one per column
+  std::vector<int64_t> missing_index;   // one per column
   std::vector<uint64_t> missing;        // the missing masks
   size_t ncol = 0;
   std::vector<double> gpos;             // genetic position of each column
@@ -55,7 +55,7 @@ struct ChromData {
   }
   // the missing mask of column c, or null if none of its genotypes is missing
   const uint64_t* missing_mask_col(size_t c) const {
-    const long long k = missing_index[c];
+    const int64_t k = missing_index[c];
     return k < 0 ? nullptr
                  : missing.data() + static_cast<size_t>(k) * mask_words(nrow);
   }

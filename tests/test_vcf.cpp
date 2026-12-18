@@ -470,7 +470,7 @@ TEST(count_alleles_by_group) {
   CHECK_EQ(c.n_missing[1], 1.0);
 }
 
-// packed columns: the bits of each genotype, and back to the bytes, for
+// packed columns: the bits of each genotype and the missing masks, for
 // every number of rows around the word boundaries (32 rows per packed word,
 // 64 per mask word)
 TEST(pack_column_round_trip) {
@@ -478,7 +478,7 @@ TEST(pack_column_round_trip) {
   const unsigned char some[5] = {G_00, G_01, G_11, G_MISSING, G_10};
   const uint64_t pair[5] = {0, 2, 3, 0, 1};
   for (size_t nrow : {1, 2, 31, 32, 33, 63, 64, 65, 100, 129}) {
-    std::vector<unsigned char> col(nrow), back(nrow, 99);
+    std::vector<unsigned char> col(nrow);
     for (size_t r = 0; r < nrow; r++) col[r] = some[(r * 7 + r / 3) % 5];
     // (with a guard word after each array, which must stay untouched)
     std::vector<uint64_t> packed(packed_words(nrow) + 1, ~0ULL);
@@ -500,13 +500,6 @@ TEST(pack_column_round_trip) {
     const size_t used = (2 * nrow) % 64, mused = nrow % 64;
     if (used) CHECK_EQ(packed[packed_words(nrow) - 1] >> used, 0ULL);
     if (mused) CHECK_EQ(mask[mask_words(nrow) - 1] >> mused, 0ULL);
-    unpack_column(packed.data(), mask.data(), nrow, back.data());
-    CHECK(back == col);
-    // without the mask, a missing genotype reads as 0|0
-    unpack_column(packed.data(), nullptr, nrow, back.data());
-    for (size_t r = 0; r < nrow; r++) {
-      CHECK_EQ(int(back[r]), int(col[r] == G_MISSING ? G_00 : col[r]));
-    }
   }
 }
 
