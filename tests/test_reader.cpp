@@ -730,6 +730,16 @@ TEST(layout_xp_with_pops) {
   CHECK_EQ(s.layout.pops[0].rows.size(), 1u);
   CHECK_EQ(s.layout.row_of_sample[1], -1); // s2 (B) is not analysed
   CHECK_EQ(s.layout.nrow, 2);
+  // with a single-population statistic too (on B): the rows of the XP
+  // pair come first, C then A, whatever their order in the VCF, then B
+  s.opt.stats = {Stat::IHS, Stat::XPNSL};
+  s.opt.pops = {"B"};
+  s.start();
+  CHECK_EQ(s.layout.pops[0].name, std::string("B"));
+  CHECK_EQ(s.layout.xp_a, 1); // C
+  CHECK_EQ(s.layout.xp_b, 2); // A
+  CHECK(s.layout.row_of_sample == std::vector<int>({1, 2, 0, -1}));
+  CHECK(s.layout.row_group == std::vector<int>({1, 2, 0}));
 }
 
 // single-population and XP statistics together: the populations of the
