@@ -85,6 +85,45 @@ multi_test(multi_mixed_pop "ihh12|xpnsl" "${IN}"
 multi_test(multi_mixed_unphased "xpehh|ihs" "${IN}|--unphased|--threads|3|--min-chunk|100"
   "--pmap" "" "pop1|pop2" "" "--pop-a|pop1|--pop-b|pop2")
 
+# several sets of parameters in one run (ihs,ihs:maf=0.1, --multi-param):
+# each output byte-identical to that of the statistic's own run with the
+# same parameters
+function(params_test name list args json cases)
+  add_test(NAME ${name}
+           COMMAND "${CMAKE_COMMAND}" -DGENSEL=$<TARGET_FILE:gensel>
+                   "-DLIST=${list}" "-DARGS=${args}" "-DJSON=${json}"
+                   "-DCASES=${cases}" "-DW=${W}/${name}"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/run_params.cmake")
+endfunction()
+set(V "--vcf!${D}/example.vcf.gz!--pops!${D}/example.pops!--all-loci!--quiet")
+set(VM "${V}!--map!${D}/example.map.gz")
+params_test(params_inline
+  "ihs,ihs:maf=0.1,nsl:max-extend=40:alt,ihs:keep-low-freq:name=k,ihh12:cutoff=0.1:trunc-ok"
+  "${IN}|--map|${D}/example.map.gz|--threads|2" ""
+  "pop1.ihs.tsv!pop1.ihs.tsv!ihs!${VM}!--threads!2^\
+pop2.ihs_maf0.1.tsv!pop2.ihs.tsv!ihs!${VM}!--maf!0.1^\
+pop1.ihs_maf0.1.tsv!pop1.ihs.tsv!ihs!${VM}!--maf!0.1^\
+pop1.nsl_max-extend40_alt.tsv!pop1.nsl.tsv!nsl!${V}!--max-extend!40!--alt^\
+pop2.k.tsv!pop2.ihs.tsv!ihs!${VM}!--keep-low-freq^\
+pop1.ihh12_cutoff0.1_trunc-ok.tsv!pop1.ihh12.tsv!ihh12!${VM}!--cutoff!0.1!--trunc-ok")
+params_test(params_multi_param_mixed
+  "ihs,xpehh:cutoff=0.1,xpnsl,nsl:maf=0.2"
+  "${IN}|--pmap|--pop-a|pop2|--pop-b|pop1|--threads|3|--min-chunk|100"
+  "{\"params\": [{\"maf\": 0.1, \"cutoff\": 0.2}, {\"max-extend\": 200000, \"max-extend-nsl\": 30}]}"
+  "pconfig0.pop1.ihs.tsv!pop1.ihs.tsv!ihs!${V}!--pmap!--maf!0.1!--cutoff!0.2^\
+pconfig0.xpehh_cutoff0.1.tsv!xpehh.tsv!xpehh!${V}!--pmap!--pop-a!pop2!--pop-b!pop1!--cutoff!0.1^\
+pconfig0.xpnsl.tsv!xpnsl.tsv!xpnsl!${V}!--pop-a!pop2!--pop-b!pop1!--cutoff!0.2^\
+pconfig0.pop2.nsl_maf0.2.tsv!pop2.nsl.tsv!nsl!${V}!--maf!0.2^\
+pconfig1.pop2.ihs.tsv!pop2.ihs.tsv!ihs!${V}!--pmap!--max-extend!200000^\
+pconfig1.xpnsl.tsv!xpnsl.tsv!xpnsl!${V}!--pop-a!pop2!--pop-b!pop1!--max-extend!30^\
+pconfig1.pop1.nsl_maf0.2.tsv!pop1.nsl.tsv!nsl!${V}!--maf!0.2!--max-extend!30")
+params_test(params_unphased
+  "nsl,nsl:maf=0.2:name=n2,ihs:maf=0.2"
+  "${IN}|--pmap|--unphased|--threads|3|--min-chunk|100" ""
+  "pop1.nsl.tsv!pop1.nsl.tsv!nsl!${V}!--unphased^\
+pop2.n2.tsv!pop2.nsl.tsv!nsl!${V}!--unphased!--maf!0.2^\
+pop2.ihs_maf0.2.tsv!pop2.ihs.tsv!ihs!${V}!--pmap!--unphased!--maf!0.2")
+
 # end-to-end comparison with tidygensel (needs R with the tidygensel and
 # tidypopgen packages; set R_LIBS if they are in a private library)
 option(GENSEL_E2E_TESTS "Compare gensel with tidygensel (needs R)" OFF)

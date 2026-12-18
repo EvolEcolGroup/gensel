@@ -36,6 +36,8 @@ InputReader::InputReader(const Options& opt, const SampleLayout& layout,
       single_stat_ = s;
     }
   }
+  sets_ = opt_.loci_sets();
+  if (sets_.empty()) sets_.push_back(LociSet{opt_.maf, opt_.keep_low_freq});
   // iHH12 needs phased data; --unphased accepts any
   if (opt_.has(Stat::IHH12)) {
     mode_ = 1;
@@ -124,14 +126,27 @@ void InputReader::process_batch_item(size_t k, int n_groups,
                              opt_.keep_low_freq);
     } else if (g < L_.n_single) {
       role = ehh::locus_role(single_stat_, &tl_counts.n_alt[g],
-                             &tl_counts.n_valid[g], opt_.maf,
-                             opt_.keep_low_freq);
+                             &tl_counts.n_valid[g], sets_[0].maf,
+                             sets_[0].keep_low_freq);
     }
     batch_retained_[rbase + g] = role.retained ? 1 : 0;
     batch_core_[rbase + g] = role.core ? 1 : 0;
     stored |= role.retained;
   }
-  if (L_.n_roles > n_groups) {
+  // the roles in the other loci sets (single-population runs with another
+  // maf or keep-low-freq)
+  for (int s = 1; s < L_.n_sets; s++) {
+    for (int g = 0; g < L_.n_single; g++) {
+      const ehh::LocusRole role = ehh::locus_role(
+        single_stat_, &tl_counts.n_alt[g], &tl_counts.n_valid[g],
+        sets_[s].maf, sets_[s].keep_low_freq);
+      const size_t i = rbase + L_.single_slot(s, g);
+      batch_retained_[i] = role.retained ? 1 : 0;
+      batch_core_[i] = role.core ? 1 : 0;
+      stored |= role.retained;
+    }
+  }
+  if (opt_.mixed()) {
     // both kinds of statistics: the role of the site for the XP pair
     const double n_alt[2] = {tl_counts.n_alt[L_.xp_a],
                              tl_counts.n_alt[L_.xp_b]};
@@ -165,8 +180,8 @@ void InputReader::commit_site(ChromData& cd, long long pos,
   for (int r = 0; r < R; r++) {
     if (!retained[r]) continue;
     // the population(s) of slot r (the slot of the XP pair: both)
-    int g = r;
-    if (r >= G) g = (n_missing[L_.xp_a] > 0) ? L_.xp_a : L_.xp_b;
+    int g = L_.slot_group[r];
+    if (g < 0) g = (n_missing[L_.xp_a] > 0) ? L_.xp_a : L_.xp_b;
     if (n_missing[g] > 0) {
       std::string pop = L_.pops[g].name;
       throw Error(
@@ -250,11 +265,16 @@ void InputReader::save_pending(size_t k, int n_groups) {
   p.pos = item.rec_a.pos;
   p.id.assign(item.rec_a.id.data(), item.rec_a.id.size());
   if (!p.dropped) {
-    p.n_alt.assign(&batch_n_alt_[base], &batch_n_alt_[base + G]);
-    p.n_valid.assign(&batch_n_valid_[base], &batch_n_valid_[base + G]);
-    p.n_missing.assign(&batch_n_missing_[base], &batch_n_missing_[base + G]);
-    p.retained.assign(&batch_retained_[rbase], &batch_retained_[rbase + R]);
-    p.core.assign(&batch_core_[rbase], &batch_core_[rbase + R]);
+    p.n_alt.assign(batch_n_alt_.data() + base,
+                   batch_n_alt_.data() + base + G);
+    p.n_valid.assign(batch_n_valid_.data() + base,
+                     batch_n_valid_.data() + base + G);
+    p.n_missing.assign(batch_n_missing_.data() + base,
+                       batch_n_missing_.data() + base + G);
+    p.retained.assign(batch_retained_.data() + rbase,
+                      batch_retained_.data() + rbase + R);
+    p.core.assign(batch_core_.data() + rbase,
+                  batch_core_.data() + rbase + R);
     if (p.stored && nrow > 0) {
       p.col.resize(nrow);
       std::memcpy(p.col.data(), &batch_cols_[k * nrow], nrow);
