@@ -23,7 +23,7 @@ sweeps and the integrals of EHH) and the results layer around it
 (`src/ehh_results.cpp`: the choice of retained and core loci, the
 parameters of each statistic, the formulas of the scores, how the statuses
 of the two directions are combined, and the standardisation; see
-tidygensel's `dev/implementation.md`, section 3). What each program writes
+tidygensel's `dev_notes/implementation.md`, section 3). What each program writes
 on its own is its interface: here, the reading of VCF files, the options
 and their defaults, the output files and the log. The regression tests
 compare `gensel`'s output with `tidygensel`'s on the same data, locus by
@@ -69,23 +69,10 @@ Useful options of `cmake -S . -B build`:
 gensel <statistic> [options]
 ```
 
-with one statistic among `ihs`, `nsl`, `ihh12`, `xpehh` and `xpnsl`, and
-`gensel <statistic> --help` for the options of each.
-
-Several statistics can be computed in one run, given as a comma-separated
-list: `gensel ihs,nsl,ihh12` reads the input once, and the statistics share
-the pass over each chromosome (the positional Burrows-Wheeler transform, the
-larger part of the work), so the run is faster than three runs.
-Single-population and cross-population statistics can be mixed
-(`gensel ihs,nsl,xpehh,xpnsl`, with `--pops`, `--pop-a` and `--pop-b`): the
-input is still read once, with one pass for each kind; the
-single-population statistics use the populations of `--pop` (default: all
-those of `--pops`), and `--maf` applies only to them. Each
-statistic writes the files of its own run (`.tsv` and `.log`), with the same
-results. The options apply to every statistic that takes them, as in a
-combined run of selscan: `--max-extend` is in bp (iHS, iHH12, XP-EHH) and
-`--max-extend-nsl` in loci (nSL, XP-nSL; in a run of only nSL and XP-nSL,
-`--max-extend` is in loci too).
+where `<statistic>` is one of `ihs`, `nsl`, `ihh12`, `xpehh` and `xpnsl`,
+or several of them separated by commas (`ihs,nsl,ihh12`; see
+[Several statistics in one run](#several-statistics-in-one-run)), and
+`gensel <statistic> --help` gives the options of each.
 
 ```sh
 # iHS, with a genetic map, for each population of a sample file
@@ -114,6 +101,32 @@ gensel ihs,nsl,ihh12 --vcf chr2.vcf.gz --map chr2.map --pops populations.txt \
 gensel ihs,xpehh --vcf chr2.vcf.gz --map chr2.map --pops populations.txt \
   --pop-a pop1 --pop-b pop2 --threads 4 --out results/chr2
 ```
+
+### Several statistics in one run
+
+A comma-separated list of statistics (`gensel ihs,nsl,ihh12`) computes them
+all in one run, which is faster than one run per statistic: the VCF is read
+once, and the statistics of each kind (single-population: `ihs`, `nsl`,
+`ihh12`; cross-population: `xpehh`, `xpnsl`) share one pass over each
+chromosome (the positional Burrows-Wheeler transform, the larger part of
+the work), while each statistic scores the cores itself.
+
+- Each statistic writes the files of its own run (`.tsv` and `.log`; see
+  [Output](#output)), with the same results.
+- An option applies to every statistic of the list that takes it, as in a
+  combined run of selscan: one `--cutoff` (not used by nSL), one `--maf`
+  and `--keep-low-freq` (single-population statistics only), and
+  `--max-extend` in bp for `ihs`, `ihh12` and `xpehh`, while the new
+  `--max-extend-nsl` gives the extension of `nsl` and `xpnsl` in loci
+  (default 100). In a run of only `nsl` and `xpnsl`, `--max-extend` is in
+  loci, as in a run of one of them.
+- Single-population and cross-population statistics can be mixed
+  (`gensel ihs,nsl,xpehh,xpnsl`): this needs `--pops`, with `--pop-a` and
+  `--pop-b` (or a file with exactly two populations); `--vcf-ref` is not
+  allowed. The single-population statistics are computed for the
+  populations of `--pop` (default: every population of `--pops`), and the
+  cross-population ones for `--pop-a` against `--pop-b`.
+- `ihh12` needs phased data, so it can not be combined with `--unphased`.
 
 ### Input
 
@@ -154,8 +167,8 @@ gensel ihs,xpehh --vcf chr2.vcf.gz --map chr2.map --pops populations.txt \
 
 ### Output
 
-`--out <prefix>` writes, for each population analysed (single-population
-statistics), a tab-separated file
+`--out <prefix>` writes, for each statistic and each population analysed
+(single-population statistics), a tab-separated file
 `<prefix>[.<population>].<statistic>.tsv` with a header, and a log
 `<prefix>.<statistic>.log` with the parameters, the numbers of sites read,
 skipped, retained and scored, and the loci without a score by reason. The
@@ -194,8 +207,9 @@ statistics, a population with fewer than 2 haplotypes; see tidygensel's
 ### Parameters
 
 The defaults are selscan's and tidygensel's: `--maf 0.05`, `--cutoff 0.05`,
-`--max-extend 1000000` (bp; 100 loci for nSL and XP-nSL), `--gap-scale
-20000`, `--max-gap 200000`. `--keep-low-freq`, `--trunc-ok` and `--alt`
+`--max-extend 1000000` (bp; 100 loci for nSL and XP-nSL, given with
+`--max-extend-nsl` in a run that also has statistics extended in bp),
+`--gap-scale 20000`, `--max-gap 200000`. `--keep-low-freq`, `--trunc-ok` and `--alt`
 have the same meaning as in selscan, and `--threads` sets the number of
 threads. See `gensel <statistic> --help`.
 
@@ -218,7 +232,9 @@ timing a few values.
   results of selscan v3.1.0 wherever EHH is defined (see tidygensel's
   validation), with the same defaults and filters.
   The differences are selscan's input formats (`.hap`/`.map`, and its own
-  VCF reader), its per-core algorithm, and the statistics and analyses that
+  VCF reader), its per-core algorithm (in a combined run, selscan shares
+  the reading of the input, but computes each statistic in a pass of its
+  own), and the statistics and analyses that
   `gensel` does not implement (`norm` against neutral simulations, window
   and gene-based summaries, EHH decay around a locus).
 
@@ -233,7 +249,10 @@ timing a few values.
   the shared code;
 - regression tests: `gensel` on the example data in `tests/data` against
   the results of `tidygensel` on the same data (made by
-  `tests/data/make_expected.R`), locus by locus.
+  `tests/data/make_expected.R`), locus by locus;
+- runs of several statistics (`tests/run_multi.cmake`; one kind, and both
+  kinds mixed): every output byte-identical to that of the statistic's own
+  run.
 
 With `-DGENSEL_E2E_TESTS=ON` (and R with `tidygensel` and `tidypopgen`
 installed), `tests/e2e/compare_tidygensel.R` also runs both programs on
