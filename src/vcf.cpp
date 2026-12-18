@@ -1133,4 +1133,51 @@ void count_alleles(const unsigned char* col, const std::vector<GroupRun>& runs,
   }
 }
 
+void pack_column(const unsigned char* col, size_t nrow, uint64_t* out) {
+  // the two bits of each genotype byte, the first allele in the lower bit:
+  // G_00 -> 00, G_01 -> 0 then 1, G_11 -> 11, G_MISSING -> 00 (marked in the
+  // missing mask), G_10 -> 1 then 0 (the decoder writes no other byte; the
+  // index is masked so that no byte can read outside the table)
+  static constexpr uint64_t pair[8] = {0, 2, 3, 0, 1, 0, 0, 0};
+  const size_t n_words = packed_words(nrow);
+  for (size_t w = 0; w < n_words; w++) {
+    // the 32 rows of word w
+    const size_t r0 = 32 * w;
+    const size_t n = std::min<size_t>(32, nrow - r0);
+    const unsigned char* c = col + r0;
+    uint64_t bits = 0;
+    for (size_t j = 0; j < n; j++) bits |= pair[c[j] & 7] << (2 * j);
+    out[w] = bits;
+  }
+}
+
+bool missing_mask(const unsigned char* col, size_t nrow, uint64_t* mask) {
+  const size_t n_words = mask_words(nrow);
+  uint64_t any = 0;
+  for (size_t w = 0; w < n_words; w++) {
+    // the 64 rows of word w
+    const size_t r0 = 64 * w;
+    const size_t n = std::min<size_t>(64, nrow - r0);
+    const unsigned char* c = col + r0;
+    uint64_t m = 0;
+    for (size_t j = 0; j < n; j++) {
+      m |= static_cast<uint64_t>(c[j] == G_MISSING) << j;
+    }
+    mask[w] = m;
+    any |= m;
+  }
+  return any != 0;
+}
+
+void unpack_column(const uint64_t* packed, const uint64_t* mask, size_t nrow,
+                   unsigned char* col) {
+  // the byte of each pair of bits (first allele in the lower bit)
+  static constexpr unsigned char byte_of[4] = {G_00, G_10, G_01, G_11};
+  for (size_t r = 0; r < nrow; r++) {
+    const unsigned v = static_cast<unsigned>(packed[r / 32] >> (2 * (r % 32))) & 3u;
+    col[r] = byte_of[v];
+    if (mask != nullptr && ((mask[r / 64] >> (r % 64)) & 1)) col[r] = G_MISSING;
+  }
+}
+
 } // namespace gensel

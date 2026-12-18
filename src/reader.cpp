@@ -18,6 +18,8 @@ void ChromData::clear() {
   core.clear();
   col.clear();
   geno.clear();
+  missing_index.clear();
+  missing.clear();
   ncol = 0;
   gpos.clear();
 }
@@ -25,7 +27,6 @@ void ChromData::clear() {
 InputReader::InputReader(const Options& opt, const SampleLayout& layout,
                          VcfFile& vcf, VcfFile* ref, const GeneticMap* map)
     : opt_(opt), L_(layout), vcf_(vcf), ref_(ref), map_(map) {
-  pending_.col.assign(static_cast<size_t>(L_.nrow), G_MISSING);
   first_row_a_ = consecutive_rows(L_.row_of_sample);
   if (ref_ != nullptr) first_row_b_ = consecutive_rows(L_.row_of_sample_ref);
   group_runs_ = group_runs(L_.row_group);
@@ -79,6 +80,7 @@ void InputReader::process_batch_item(size_t k, int n_groups,
   const size_t nrow = static_cast<size_t>(L_.nrow);
   batch_err_src_[k] = 0;
   batch_stored_[k] = 0;
+  batch_has_mask_[k] = 0;
   // the genotypes are decoded straight into the column of the item in the
   // batch (kept only if the site is stored)
   unsigned char* col = (nrow > 0) ? &batch_cols_[k * nrow] : nullptr;
@@ -159,6 +161,16 @@ void InputReader::process_batch_item(size_t k, int n_groups,
     stored |= role.retained;
   }
   batch_stored_[k] = stored ? 1 : 0;
+  if (stored && nrow > 0) {
+    // the packed column, and the missing mask if a genotype is missing
+    // (commit_site() refuses the site if one is missing in a population
+    // that uses it, but the others may have some)
+    pack_column(col, nrow, &batch_packed_[k * packed_words(nrow)]);
+    if (any_missing) {
+      batch_has_mask_[k] = missing_mask(col, nrow,
+                                        &batch_mask_[k * mask_words(nrow)]);
+    }
+  }
 }
 
 void InputReader::commit_site(ChromData& cd, long long pos,
@@ -167,7 +179,7 @@ void InputReader::commit_site(ChromData& cd, long long pos,
                               const double* n_missing,
                               const unsigned char* retained,
                               const unsigned char* core,
-                              const unsigned char* col) {
+                              const uint64_t* packed, const uint64_t* mask) {
   if (dropped) return;
   const int G = cd.n_groups;
   const int R = cd.n_roles;
@@ -206,13 +218,23 @@ void InputReader::commit_site(ChromData& cd, long long pos,
   cd.id_end.push_back(cd.ids.size());
   if (stored) {
     if (cd.nrow > 0) {
+      const size_t n_bytes = cd.words_per_col * sizeof(uint64_t);
       if (defer_copies_) {
         // (cd.geno may move before the copy: its offset)
-        copies_.emplace_back(cd.geno.size(), col);
-        cd.geno.append(cd.nrow);
+        copies_.emplace_back(cd.geno.size(), packed);
+        cd.geno.append(n_bytes);
       } else {
-        std::memcpy(cd.geno.append(cd.nrow), col, cd.nrow);
+        std::memcpy(cd.geno.append(n_bytes), packed, n_bytes);
       }
+    }
+    // the missing mask, if any (rare: serially)
+    if (mask != nullptr) {
+      const size_t mw = mask_words(cd.nrow);
+      cd.missing_index.push_back(
+        static_cast<long long>(cd.missing.size() / mw));
+      cd.missing.insert(cd.missing.end(), mask, mask + mw);
+    } else {
+      cd.missing_index.push_back(-1);
     }
     cd.col.push_back(static_cast<int>(cd.ncol++));
     stats_.stored++;
@@ -224,7 +246,8 @@ void InputReader::commit_site(ChromData& cd, long long pos,
 
 void InputReader::copy_columns(ChromData& cd) {
   const size_t n = copies_.size();
-  const size_t nrow = cd.nrow;
+  // (the bytes of a packed column)
+  const size_t nrow = cd.words_per_col * sizeof(uint64_t);
   unsigned char* geno = cd.geno.data();
 #ifdef _OPENMP
   // (the new pages of cd.geno are first written here, also in parallel)
@@ -248,7 +271,8 @@ void InputReader::commit_pending(ChromData& cd) {
   p.valid = false;
   commit_site(cd, p.pos, p.id, p.dropped, p.stored, p.n_alt.data(),
               p.n_valid.data(), p.n_missing.data(), p.retained.data(),
-              p.core.data(), p.col.data());
+              p.core.data(), p.packed.data(),
+              p.has_mask ? p.mask.data() : nullptr);
 }
 
 void InputReader::save_pending(size_t k, int n_groups) {
@@ -275,9 +299,15 @@ void InputReader::save_pending(size_t k, int n_groups) {
                       batch_retained_.data() + rbase + R);
     p.core.assign(batch_core_.data() + rbase,
                   batch_core_.data() + rbase + R);
+    p.has_mask = false;
     if (p.stored && nrow > 0) {
-      p.col.resize(nrow);
-      std::memcpy(p.col.data(), &batch_cols_[k * nrow], nrow);
+      const size_t pw = packed_words(nrow);
+      p.packed.assign(&batch_packed_[k * pw], &batch_packed_[k * pw] + pw);
+      if (batch_has_mask_[k]) {
+        const size_t mw = mask_words(nrow);
+        p.has_mask = true;
+        p.mask.assign(&batch_mask_[k * mw], &batch_mask_[k * mw] + mw);
+      }
     }
   }
 }
@@ -328,6 +358,7 @@ bool InputReader::next_chromosome(ChromData& cd) {
   cd.n_groups = static_cast<int>(L_.pops.size());
   cd.n_roles = L_.n_roles;
   cd.nrow = static_cast<size_t>(L_.nrow);
+  cd.words_per_col = packed_words(cd.nrow);
   // (the pages of the genotype matrix are made ready ahead of the copies
   // by all the threads)
   cd.geno.set_threads(opt_.threads);
@@ -496,6 +527,13 @@ bool InputReader::next_chromosome(ChromData& cd) {
       if (batch_core_.size() < KR) batch_core_.resize(KR);
       if (batch_stored_.size() < K) batch_stored_.resize(K);
       if (batch_cols_.size() < Knrow) batch_cols_.resize(Knrow);
+      if (batch_packed_.size() < K * packed_words(nrow)) {
+        batch_packed_.resize(K * packed_words(nrow));
+      }
+      if (batch_mask_.size() < K * mask_words(nrow)) {
+        batch_mask_.resize(K * mask_words(nrow));
+      }
+      if (batch_has_mask_.size() < K) batch_has_mask_.resize(K);
 
 #ifdef _OPENMP
       if (opt_.threads > 1 && K >= 2) {
@@ -547,7 +585,10 @@ bool InputReader::next_chromosome(ChromData& cd) {
                       batch_stored_[k] != 0, &batch_n_alt_[base],
                       &batch_n_valid_[base], &batch_n_missing_[base],
                       &batch_retained_[rbase], &batch_core_[rbase],
-                      nrow > 0 ? &batch_cols_[k * nrow] : nullptr);
+                      nrow > 0 ? &batch_packed_[k * packed_words(nrow)]
+                               : nullptr,
+                      batch_has_mask_[k] ? &batch_mask_[k * mask_words(nrow)]
+                                         : nullptr);
         } else if (!phase1_error.empty()) {
           // A Phase-1 error occurred immediately after this last item (e.g.
           // unsorted or duplicated position): throw before committing it,

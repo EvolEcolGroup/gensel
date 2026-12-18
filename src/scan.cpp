@@ -196,7 +196,18 @@ void Analysis::scan_chromosome(ChromData& cd) {
   std::vector<size_t> n_loci(n_units, 0);
   std::vector<std::vector<std::vector<double>>> out(n_units);
   std::vector<std::vector<std::vector<int>>> status(n_units);
-  ehh::GenotypeMatrix gm{cd.geno.data(), cd.nrow, cd.ncol};
+  // TEMPORARY, until the kernel reads packed genotypes
+  // (dev_notes/packed_genotypes.md): the packed columns expanded back into
+  // the genotype bytes of the byte kernel
+  std::vector<unsigned char> bytes(cd.nrow * cd.ncol);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(opt_.threads) if (opt_.threads > 1)
+#endif
+  for (long c = 0; c < static_cast<long>(cd.ncol); c++) {
+    unpack_column(cd.geno_col(c), cd.missing_mask_col(c), cd.nrow,
+                  bytes.data() + cd.nrow * static_cast<size_t>(c));
+  }
+  ehh::GenotypeMatrix gm{bytes.data(), cd.nrow, cd.ncol};
   for (size_t p = 0; p < passes_.size(); p++) {
     const std::vector<ehh::ScanParams>& ps = passes_[p].params;
     const size_t n_stat = ps.size();
