@@ -26,7 +26,7 @@ sweeps and the integrals of EHH) and the results layer around it
 (`src/ehh_results.cpp`: the choice of retained and core loci, the
 parameters of each statistic, the formulas of the scores, how the statuses
 of the two directions are combined, and the standardisation; see
-tidygensel's `dev/implementation.md`, section 3). What each program writes
+tidygensel's `dev_notes/implementation.md`, section 3). What each program writes
 on its own is its interface: here, the reading of VCF files, the options
 and their defaults, the output files and the log. The regression tests
 compare `gensel`'s output with `tidygensel`'s on the same data, locus by
@@ -72,8 +72,10 @@ Useful options of `cmake -S . -B build`:
 gensel <statistic> [options]
 ```
 
-with one statistic among `ihs`, `nsl`, `ihh12`, `xpehh` and `xpnsl`, and
-`gensel <statistic> --help` for the options of each.
+where `<statistic>` is one of `ihs`, `nsl`, `ihh12`, `xpehh` and `xpnsl`,
+or several of them separated by commas (`ihs,nsl,ihh12`; see
+[Several statistics in one run](#several-statistics-in-one-run)), and
+`gensel <statistic> --help` gives the options of each.
 
 ```sh
 # iHS, with a genetic map, for each population of a sample file
@@ -93,7 +95,107 @@ gensel xpnsl --vcf pop1.vcf.gz --vcf-ref pop2.vcf.gz --out results/chr2
 
 # iHH12 (phased data only), physical distances instead of a genetic map
 gensel ihh12 --vcf chr2.vcf.gz --pmap --out results/chr2
+
+# iHS, nSL and iHH12 in one run, nSL extended up to 200 loci
+gensel ihs,nsl,ihh12 --vcf chr2.vcf.gz --map chr2.map --pops populations.txt \
+  --max-extend-nsl 200 --threads 4 --out results/chr2
+
+# iHS in every population, and XP-EHH of pop1 against pop2, in one run
+gensel ihs,xpehh --vcf chr2.vcf.gz --map chr2.map --pops populations.txt \
+  --pop-a pop1 --pop-b pop2 --threads 4 --out results/chr2
+
+# iHS with two minimum allele frequencies, in one run
+# (results/chr2.<pop>.ihs.tsv and results/chr2.<pop>.ihs_maf0.01.tsv)
+gensel ihs,ihs:maf=0.01 --vcf chr2.vcf.gz --map chr2.map \
+  --pops populations.txt --out results/chr2
+
+# iHS and nSL for each set of parameters of a JSON file (selscan's
+# --multi-param): results/chr2.pconfig0.*, results/chr2.pconfig1.*, ...
+gensel ihs,nsl --vcf chr2.vcf.gz --map chr2.map --pops populations.txt \
+  --multi-param params.json --out results/chr2
 ```
+
+### Several statistics in one run
+
+A comma-separated list of statistics (`gensel ihs,nsl,ihh12`) computes them
+all in one run, which is faster than one run per statistic: the VCF is read
+once, and the statistics of each kind (single-population: `ihs`, `nsl`,
+`ihh12`; cross-population: `xpehh`, `xpnsl`) share one pass over each
+chromosome (the positional Burrows-Wheeler transform, the larger part of
+the work), while each statistic scores the cores itself.
+
+- Each statistic writes the files of its own run (`.tsv` and `.log`; see
+  [Output](#output)), with the same results.
+- An option applies to every statistic of the list that takes it, as in a
+  combined run of selscan: one `--cutoff` (not used by nSL), one `--maf`
+  and `--keep-low-freq` (single-population statistics only), and
+  `--max-extend` in bp for `ihs`, `ihh12` and `xpehh`, while the new
+  `--max-extend-nsl` gives the extension of `nsl` and `xpnsl` in loci
+  (default 100). In a run of only `nsl` and `xpnsl`, `--max-extend` is in
+  loci, as in a run of one of them.
+- Single-population and cross-population statistics can be mixed
+  (`gensel ihs,nsl,xpehh,xpnsl`): this needs `--pops`, with `--pop-a` and
+  `--pop-b` (or a file with exactly two populations); `--vcf-ref` is not
+  allowed. The single-population statistics are computed for the
+  populations of `--pop` (default: every population of `--pops`), and the
+  cross-population ones for `--pop-a` against `--pop-b`.
+- `ihh12` needs phased data, so it can not be combined with `--unphased`.
+
+### Several sets of parameters in one run
+
+A statistic can also appear several times in one run, with different
+parameters (e.g. iHS with several values of `--maf`, as a check of the
+results), in two ways, which can be combined. The results are the same as
+those of one run per set of parameters, but the VCF is read once, and the
+statistics with the same loci (the same `maf` and `keep-low-freq` for the
+single-population statistics; all of them for XP) share the pass over each
+chromosome.
+
+**Options of a statistic of the list**, after `:`, override those of the
+command line for that statistic: `maf`, `keep-low-freq`, `cutoff`,
+`max-extend` (in bp, or in loci for `nsl` and `xpnsl`), `gap-scale`,
+`max-gap`, `trunc-ok`, `alt` (the last four as `alt` or `alt=yes`, and
+`alt=no`), and `name`, the name of its output files, which by default is
+the statistic followed by its options:
+
+```sh
+# iHS with maf 0.05 (the default) and 0.01, nSL with --alt and up to 200
+# loci, and iHS keeping the low-frequency loci, named ihs_klf
+gensel ihs,ihs:maf=0.01,nsl:alt:max-extend=200,ihs:keep-low-freq:name=ihs_klf \
+  --vcf chr2.vcf.gz --map chr2.map --pops populations.txt --out results/chr2
+```
+
+writes, for each population, `results/chr2.<pop>.ihs.tsv`,
+`results/chr2.<pop>.ihs_maf0.01.tsv`,
+`results/chr2.<pop>.nsl_alt_max-extend200.tsv` and
+`results/chr2.<pop>.ihs_klf.tsv`, each with its log
+(`results/chr2.ihs_maf0.01.log`, ...). Two statistics of the list can not
+have the same name: `gensel ihs,ihs` is an error.
+
+**`--multi-param <file>`** runs the whole list for each set of parameters
+of a JSON file, in the format of selscan 3.1's `--multi-param`: an object
+with an array `params` of sets, each with any of `maf`, `cutoff`,
+`max-extend` and `max-extend-nsl` (as the options of the same names; any
+other key is an error). For example, with `params.json`
+
+```json
+{
+  "params": [
+    {"maf": 0.01},
+    {"maf": 0.05, "cutoff": 0.1},
+    {"maf": 0.1, "max-extend": 500000, "max-extend-nsl": 200}
+  ]
+}
+```
+
+`gensel ihs,nsl --multi-param params.json --out results/chr2 ...` writes
+the outputs of the first set as `results/chr2.pconfig0.<pop>.ihs.tsv`,
+`results/chr2.pconfig0.<pop>.nsl.tsv` and their logs, of the second as
+`results/chr2.pconfig1.*`, and so on, as selscan does. A set takes the
+values of the command line for the keys it does not give, and the options
+of a statistic of the list override those of every set
+(`gensel ihs,nsl:maf=0.2 --multi-param params.json` computes nSL with
+`maf` 0.2 in every set).
 
 ### Input
 
@@ -134,10 +236,13 @@ gensel ihh12 --vcf chr2.vcf.gz --pmap --out results/chr2
 
 ### Output
 
-`--out <prefix>` writes, for each population analysed (single-population
-statistics), a tab-separated file
+`--out <prefix>` writes, for each statistic and each population analysed
+(single-population statistics), a tab-separated file
 `<prefix>[.<population>].<statistic>.tsv` with a header, and a log
-`<prefix>.<statistic>.log` with the parameters, the numbers of sites read,
+`<prefix>.<statistic>.log` (with several sets of parameters, the name of
+the statistic is that of its set: see
+[Several sets of parameters in one run](#several-sets-of-parameters-in-one-run))
+with the parameters, the numbers of sites read,
 skipped, retained and scored, and the loci without a score by reason. The
 columns are those of the corresponding `tidygensel` function, in the same
 order:
@@ -174,8 +279,9 @@ statistics, a population with fewer than 2 haplotypes; see tidygensel's
 ### Parameters
 
 The defaults are selscan's and tidygensel's: `--maf 0.05`, `--cutoff 0.05`,
-`--max-extend 1000000` (bp; 100 loci for nSL and XP-nSL), `--gap-scale
-20000`, `--max-gap 200000`. `--keep-low-freq`, `--trunc-ok` and `--alt`
+`--max-extend 1000000` (bp; 100 loci for nSL and XP-nSL, given with
+`--max-extend-nsl` in a run that also has statistics extended in bp),
+`--gap-scale 20000`, `--max-gap 200000`. `--keep-low-freq`, `--trunc-ok` and `--alt`
 have the same meaning as in selscan, and `--threads` sets the number of
 threads. See `gensel <statistic> --help`.
 
@@ -198,7 +304,9 @@ timing a few values.
   results of selscan v3.1.0 wherever EHH is defined (see tidygensel's
   validation), with the same defaults and filters.
   The differences are selscan's input formats (`.hap`/`.map`, and its own
-  VCF reader), its per-core algorithm, and the statistics and analyses that
+  VCF reader), its per-core algorithm (in a combined run, selscan shares
+  the reading of the input, but computes each statistic in a pass of its
+  own), and the statistics and analyses that
   `gensel` does not implement (`norm` against neutral simulations, window
   and gene-based summaries, EHH decay around a locus).
 
@@ -213,7 +321,12 @@ timing a few values.
   the shared code;
 - regression tests: `gensel` on the example data in `tests/data` against
   the results of `tidygensel` on the same data (made by
-  `tests/data/make_expected.R`), locus by locus.
+  `tests/data/make_expected.R`), locus by locus;
+- runs of several statistics (`tests/run_multi.cmake`; one kind, and both
+  kinds mixed), and of several sets of parameters (`tests/run_params.cmake`;
+  options of the statistics of the list, and `--multi-param`): every output
+  byte-identical to that of the statistic's own run with the same
+  parameters.
 
 With `-DGENSEL_E2E_TESTS=ON` (and R with `tidygensel` and `tidypopgen`
 installed), `tests/e2e/compare_tidygensel.R` also runs both programs on

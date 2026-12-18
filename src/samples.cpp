@@ -72,6 +72,29 @@ PopsFile read_pops(const std::string& path) {
   return pf;
 }
 
+// the role slots of the layout (SampleLayout::n_roles), once the groups are
+// set
+void set_roles(const Options& opt, SampleLayout& L) {
+  const int G = static_cast<int>(L.pops.size());
+  L.n_roles = G;
+  if (opt.mixed()) {
+    L.n_roles = G + 1;
+    L.xp_slot = G;
+  } else if (opt.has_xp()) {
+    L.xp_slot = 0;
+  }
+  L.slot_group.clear();
+  for (int g = 0; g < G; g++) L.slot_group.push_back(g);
+  if (opt.mixed()) L.slot_group.push_back(-1);
+  // the slots of the other loci sets
+  L.n_sets = static_cast<int>(opt.loci_sets().size());
+  L.set_base = L.n_roles;
+  for (int k = 1; k < L.n_sets; k++) {
+    for (int g = 0; g < L.n_single; g++) L.slot_group.push_back(g);
+  }
+  if (L.n_sets > 1) L.n_roles += (L.n_sets - 1) * L.n_single;
+}
+
 } // namespace
 
 SampleLayout make_layout(const Options& opt,
@@ -107,6 +130,9 @@ SampleLayout make_layout(const Options& opt,
       L.row_group.push_back(1);
       L.nrow++;
     }
+    L.xp_a = 0;
+    L.xp_b = 1;
+    set_roles(opt, L);
     return L;
   }
 
@@ -119,27 +145,41 @@ SampleLayout make_layout(const Options& opt,
       L.row_group.push_back(0);
       L.nrow++;
     }
+    L.n_single = 1;
+    set_roles(opt, L);
     return L;
   }
 
   PopsFile pf = read_pops(opt.pops_file);
   // populations to analyse, in order
+  // (those of the single-population statistics, then those of the XP pair
+  // not among them)
   std::vector<std::string> wanted;
-  if (opt.is_xp()) {
+  if (opt.has_single()) {
+    wanted = opt.pops.empty() ? pf.pop_names : opt.pops;
+  }
+  const size_t n_single = wanted.size();
+  std::string pop_a, pop_b;
+  if (opt.has_xp()) {
     if (!opt.pop_a.empty()) {
-      wanted = {opt.pop_a, opt.pop_b};
+      pop_a = opt.pop_a;
+      pop_b = opt.pop_b;
     } else if (pf.pop_names.size() == 2) {
-      wanted = pf.pop_names;
+      pop_a = pf.pop_names[0];
+      pop_b = pf.pop_names[1];
     } else {
       throw Error(opt.pops_file + " lists " +
                   std::to_string(pf.pop_names.size()) +
                   " populations: set --pop-a and --pop-b");
     }
-    if (wanted[0] == wanted[1]) {
+    if (pop_a == pop_b) {
       throw Error("--pop-a and --pop-b should be different populations");
     }
-  } else {
-    wanted = opt.pops.empty() ? pf.pop_names : opt.pops;
+    for (const std::string& p : {pop_a, pop_b}) {
+      bool there = false;
+      for (size_t k = 0; k < n_single; k++) there |= wanted[k] == p;
+      if (!there) wanted.push_back(p);
+    }
   }
   // index in wanted of each population of the file (-1 if not analysed)
   std::vector<int> group_of_pop(pf.pop_names.size(), -1);
@@ -158,8 +198,13 @@ SampleLayout make_layout(const Options& opt,
     group_of_pop[found] = static_cast<int>(k);
   }
   L.pops.resize(wanted.size());
-  for (size_t k = 0; k < wanted.size(); k++) L.pops[k].name = wanted[k];
-
+  for (size_t k = 0; k < wanted.size(); k++) {
+    L.pops[k].name = wanted[k];
+    if (opt.has_xp() && wanted[k] == pop_a) L.xp_a = static_cast<int>(k);
+    if (opt.has_xp() && wanted[k] == pop_b) L.xp_b = static_cast<int>(k);
+  }
+  L.n_single = static_cast<int>(n_single);
+  set_roles(opt, L);
   std::unordered_set<std::string> in_vcf(samples.begin(), samples.end());
   for (const auto& kv : pf.pop_of_sample) {
     if (!in_vcf.count(kv.first)) {

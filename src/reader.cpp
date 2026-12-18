@@ -29,8 +29,17 @@ InputReader::InputReader(const Options& opt, const SampleLayout& layout,
   first_row_a_ = consecutive_rows(L_.row_of_sample);
   if (ref_ != nullptr) first_row_b_ = consecutive_rows(L_.row_of_sample_ref);
   group_runs_ = group_runs(L_.row_group);
+  for (Stat s : opt_.stats) {
+    if (ehh::is_xp(s)) {
+      xp_stat_ = s;
+    } else {
+      single_stat_ = s;
+    }
+  }
+  sets_ = opt_.loci_sets();
+  if (sets_.empty()) sets_.push_back(LociSet{opt_.maf, opt_.keep_low_freq});
   // iHH12 needs phased data; --unphased accepts any
-  if (opt_.stat == Stat::IHH12) {
+  if (opt_.has(Stat::IHH12)) {
     mode_ = 1;
   } else if (opt_.unphased) {
     mode_ = 2;
@@ -50,7 +59,7 @@ void InputReader::on_unphased(const VcfFile& f, const VcfRecord& rec,
                       site_label(rec.chrom, rec.pos, rec.id);
   }
   if (mode_ == 1) {
-    if (opt_.stat == Stat::IHH12) {
+    if (opt_.has(Stat::IHH12)) {
       throw Error("iHH12 needs phased genotypes, but " + f.where(rec) +
                   " has an unphased genotype ('/') for sample " +
                   f.samples()[sample]);
@@ -103,16 +112,50 @@ void InputReader::process_batch_item(size_t k, int n_groups,
   if (any_missing && opt_.skip_missing_sites) return;
 
   bool stored = false;
+  const size_t rbase = k * static_cast<size_t>(L_.n_roles);
+  const bool only_xp = opt_.is_xp();
   for (int g = 0; g < n_groups; g++) {
     // tidygensel's rules: whether the site is used to build the haplotypes
-    // of population g, and whether it is a core (XP statistics: one role
-    // for the two populations, from the counts of both)
-    const int first = opt_.is_xp() ? 0 : g;
+    // of population g, and whether it is a core (only XP statistics: one
+    // role for the two populations, from the counts of both; the
+    // populations only of the XP pair have no role of their own)
+    ehh::LocusRole role{false, false};
+    if (only_xp) {
+      role = ehh::locus_role(xp_stat_, &tl_counts.n_alt[0],
+                             &tl_counts.n_valid[0], opt_.maf,
+                             opt_.keep_low_freq);
+    } else if (g < L_.n_single) {
+      role = ehh::locus_role(single_stat_, &tl_counts.n_alt[g],
+                             &tl_counts.n_valid[g], sets_[0].maf,
+                             sets_[0].keep_low_freq);
+    }
+    batch_retained_[rbase + g] = role.retained ? 1 : 0;
+    batch_core_[rbase + g] = role.core ? 1 : 0;
+    stored |= role.retained;
+  }
+  // the roles in the other loci sets (single-population runs with another
+  // maf or keep-low-freq)
+  for (int s = 1; s < L_.n_sets; s++) {
+    for (int g = 0; g < L_.n_single; g++) {
+      const ehh::LocusRole role = ehh::locus_role(
+        single_stat_, &tl_counts.n_alt[g], &tl_counts.n_valid[g],
+        sets_[s].maf, sets_[s].keep_low_freq);
+      const size_t i = rbase + L_.single_slot(s, g);
+      batch_retained_[i] = role.retained ? 1 : 0;
+      batch_core_[i] = role.core ? 1 : 0;
+      stored |= role.retained;
+    }
+  }
+  if (opt_.mixed()) {
+    // both kinds of statistics: the role of the site for the XP pair
+    const double n_alt[2] = {tl_counts.n_alt[L_.xp_a],
+                             tl_counts.n_alt[L_.xp_b]};
+    const double n_valid[2] = {tl_counts.n_valid[L_.xp_a],
+                               tl_counts.n_valid[L_.xp_b]};
     const ehh::LocusRole role =
-      ehh::locus_role(opt_.stat, &tl_counts.n_alt[first],
-                      &tl_counts.n_valid[first], opt_.maf, opt_.keep_low_freq);
-    batch_retained_[base + g] = role.retained ? 1 : 0;
-    batch_core_[base + g] = role.core ? 1 : 0;
+      ehh::locus_role(xp_stat_, n_alt, n_valid, opt_.maf, opt_.keep_low_freq);
+    batch_retained_[rbase + L_.xp_slot] = role.retained ? 1 : 0;
+    batch_core_[rbase + L_.xp_slot] = role.core ? 1 : 0;
     stored |= role.retained;
   }
   batch_stored_[k] = stored ? 1 : 0;
@@ -127,14 +170,19 @@ void InputReader::commit_site(ChromData& cd, long long pos,
                               const unsigned char* col) {
   if (dropped) return;
   const int G = cd.n_groups;
+  const int R = cd.n_roles;
   bool any_missing = false;
   for (int g = 0; g < G; g++) any_missing |= n_missing[g] > 0;
   if (any_missing && opt_.skip_missing_sites) {
     stats_.missing++;
     return;
   }
-  for (int g = 0; g < G; g++) {
-    if (retained[g] && n_missing[g] > 0) {
+  for (int r = 0; r < R; r++) {
+    if (!retained[r]) continue;
+    // the population(s) of slot r (the slot of the XP pair: both)
+    int g = L_.slot_group[r];
+    if (g < 0) g = (n_missing[L_.xp_a] > 0) ? L_.xp_a : L_.xp_b;
+    if (n_missing[g] > 0) {
       std::string pop = L_.pops[g].name;
       throw Error(
         "site " + site_label(cd.name, pos, id) + " has " +
@@ -144,8 +192,12 @@ void InputReader::commit_site(ChromData& cd, long long pos,
         "sites with missing genotypes, or use --skip-missing-sites to skip "
         "them");
     }
-    cd.retained.push_back(retained[g]);
-    cd.core.push_back(core[g]);
+  }
+  for (int r = 0; r < R; r++) {
+    cd.retained.push_back(retained[r]);
+    cd.core.push_back(core[r]);
+  }
+  for (int g = 0; g < G; g++) {
     cd.n_alt.push_back(n_alt[g]);
     cd.n_valid.push_back(n_valid[g]);
   }
@@ -204,6 +256,8 @@ void InputReader::save_pending(size_t k, int n_groups) {
   const BatchItem& item = batch_[k];
   const size_t G = static_cast<size_t>(n_groups);
   const size_t base = k * G;
+  const size_t R = static_cast<size_t>(L_.n_roles);
+  const size_t rbase = k * R;
   const size_t nrow = static_cast<size_t>(L_.nrow);
   p.valid = true;
   p.dropped = item.dropped;
@@ -211,11 +265,16 @@ void InputReader::save_pending(size_t k, int n_groups) {
   p.pos = item.rec_a.pos;
   p.id.assign(item.rec_a.id.data(), item.rec_a.id.size());
   if (!p.dropped) {
-    p.n_alt.assign(&batch_n_alt_[base], &batch_n_alt_[base + G]);
-    p.n_valid.assign(&batch_n_valid_[base], &batch_n_valid_[base + G]);
-    p.n_missing.assign(&batch_n_missing_[base], &batch_n_missing_[base + G]);
-    p.retained.assign(&batch_retained_[base], &batch_retained_[base + G]);
-    p.core.assign(&batch_core_[base], &batch_core_[base + G]);
+    p.n_alt.assign(batch_n_alt_.data() + base,
+                   batch_n_alt_.data() + base + G);
+    p.n_valid.assign(batch_n_valid_.data() + base,
+                     batch_n_valid_.data() + base + G);
+    p.n_missing.assign(batch_n_missing_.data() + base,
+                       batch_n_missing_.data() + base + G);
+    p.retained.assign(batch_retained_.data() + rbase,
+                      batch_retained_.data() + rbase + R);
+    p.core.assign(batch_core_.data() + rbase,
+                  batch_core_.data() + rbase + R);
     if (p.stored && nrow > 0) {
       p.col.resize(nrow);
       std::memcpy(p.col.data(), &batch_cols_[k * nrow], nrow);
@@ -267,7 +326,11 @@ bool InputReader::next_chromosome(ChromData& cd) {
   defer_copies_ = false;
   copies_.clear();
   cd.n_groups = static_cast<int>(L_.pops.size());
+  cd.n_roles = L_.n_roles;
   cd.nrow = static_cast<size_t>(L_.nrow);
+  // (the pages of the genotype matrix are made ready ahead of the copies
+  // by all the threads)
+  cd.geno.set_threads(opt_.threads);
   if (done_) return false;
 
   const int G = cd.n_groups;
@@ -420,6 +483,7 @@ bool InputReader::next_chromosome(ChromData& cd) {
     const size_t K = batch_.size();
     if (K > 0) {
       const size_t KG = K * static_cast<size_t>(G);
+      const size_t KR = K * static_cast<size_t>(cd.n_roles);
       const size_t Knrow = K * nrow;
       if (batch_info_a_.size() < K) batch_info_a_.resize(K);
       if (ref_ != nullptr && batch_info_b_.size() < K) batch_info_b_.resize(K);
@@ -428,8 +492,8 @@ bool InputReader::next_chromosome(ChromData& cd) {
       if (batch_n_alt_.size() < KG) batch_n_alt_.resize(KG);
       if (batch_n_valid_.size() < KG) batch_n_valid_.resize(KG);
       if (batch_n_missing_.size() < KG) batch_n_missing_.resize(KG);
-      if (batch_retained_.size() < KG) batch_retained_.resize(KG);
-      if (batch_core_.size() < KG) batch_core_.resize(KG);
+      if (batch_retained_.size() < KR) batch_retained_.resize(KR);
+      if (batch_core_.size() < KR) batch_core_.resize(KR);
       if (batch_stored_.size() < K) batch_stored_.resize(K);
       if (batch_cols_.size() < Knrow) batch_cols_.resize(Knrow);
 
@@ -477,11 +541,12 @@ bool InputReader::next_chromosome(ChromData& cd) {
         }
 
         const size_t base = k * static_cast<size_t>(G);
+        const size_t rbase = k * static_cast<size_t>(cd.n_roles);
         if (k + 1 < K || chrom_ended) {
           commit_site(cd, item.rec_a.pos, item.rec_a.id, item.dropped,
                       batch_stored_[k] != 0, &batch_n_alt_[base],
                       &batch_n_valid_[base], &batch_n_missing_[base],
-                      &batch_retained_[base], &batch_core_[base],
+                      &batch_retained_[rbase], &batch_core_[rbase],
                       nrow > 0 ? &batch_cols_[k * nrow] : nullptr);
         } else if (!phase1_error.empty()) {
           // A Phase-1 error occurred immediately after this last item (e.g.

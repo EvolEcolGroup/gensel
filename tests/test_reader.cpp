@@ -41,6 +41,7 @@ struct Setup {
 Options ihs_options(const std::string& vcf_path) {
   Options o;
   o.stat = Stat::IHS;
+  o.stats = {Stat::IHS};
   o.command = "ihs";
   o.vcf = vcf_path;
   o.pmap = true;
@@ -209,6 +210,7 @@ TEST(reader_missing_genotypes) {
   Setup x;
   x.opt = ihs_options(path);
   x.opt.stat = Stat::XPEHH;
+  x.opt.stats = {Stat::XPEHH};
   x.opt.pops_file = write_file("pops_xp.txt", "s1\tA\ns2\tA\ns3\tB\ns4\tB\n");
   x.start();
   CHECK_ERROR(x.reader->next_chromosome(cd), "site 1:300 (miss)");
@@ -284,6 +286,7 @@ TEST(reader_phasing) {
   Setup h;
   h.opt = ihs_options(u.opt.vcf);
   h.opt.stat = Stat::IHH12;
+  h.opt.stats = {Stat::IHH12};
   h.start();
   CHECK_ERROR(h.reader->next_chromosome(cd), "iHH12 needs phased");
   // --unphased accepts both
@@ -330,6 +333,80 @@ TEST(reader_genetic_map) {
   CHECK_ERROR(m.start(), "listed more than once");
 }
 
+// The map is the same, and its errors too, whatever the threads that parse
+// it and the chunks it is read in (plain and bgzipped files)
+TEST(genetic_map_threads_and_chunks) {
+  // two chromosomes, the second not sorted by position, with comments,
+  // blank lines, and tabs and spaces between the fields
+  std::string text = "# chromosome id cM bp\n";
+  std::vector<std::pair<long long, double>> rows1, rows2;
+  for (int i = 0; i < 12000; i++) {
+    long long pos = 1000 + 37LL * i;
+    // (the genetic position as written, and as read back)
+    const std::string gs = format_double(0.001 * i);
+    double g = 0;
+    parse_double(gs, g);
+    rows1.emplace_back(pos, g);
+    text += "1\tr" + std::to_string(i) + (i % 3 ? " " : "\t") + gs + " " +
+            std::to_string(pos) + "\n";
+    if (i % 1000 == 0) text += "\n";
+  }
+  for (int i = 0; i < 9000; i++) {
+    // positions 500 + 11 k in the order k = 0, 8999, 1, 8998, ...
+    int k = (i % 2) ? 8999 - i / 2 : i / 2;
+    long long pos = 500 + 11LL * k;
+    const std::string gs = format_double(0.002 * k);
+    double g = 0;
+    parse_double(gs, g);
+    rows2.emplace_back(pos, g);
+    text += "2 s" + std::to_string(k) + " " + gs + " " +
+            std::to_string(pos) + "\n";
+  }
+  const std::string plain = write_file("big.map", text);
+  const std::string bgzf = write_bgzf_file("big.map.gz", text);
+  for (const std::string& path : {plain, bgzf}) {
+    for (int threads : {1, 4}) {
+      for (size_t buf : {static_cast<size_t>(1) << 12,
+                         static_cast<size_t>(1) << 18,
+                         static_cast<size_t>(1) << 23}) {
+        GeneticMap m;
+        m.load(path, threads, buf);
+        CHECK_EQ(m.size(), rows1.size() + rows2.size());
+        bool same = true;
+        double g;
+        for (const auto& r : rows1) {
+          same = same && m.lookup("1", r.first, g) && g == r.second;
+        }
+        for (const auto& r : rows2) {
+          same = same && m.lookup("2", r.first, g) && g == r.second;
+        }
+        CHECK(same);
+        CHECK(!m.lookup("2", 501, g));
+        CHECK(!m.lookup("3", 500, g));
+      }
+    }
+  }
+  // the first error in the file, with its line number, whatever the chunks
+  // and threads (a later error is not reported)
+  std::string bad = text;
+  size_t at = 0;
+  for (int line = 1; line < 15001; line++) at = bad.find('\n', at) + 1;
+  bad.insert(at, "1 bad x 99999999\n");
+  bad += "1 c 0.5\n";
+  const std::string bad_plain = write_file("bad.map", bad);
+  const std::string bad_bgzf = write_bgzf_file("bad.map.gz", bad);
+  for (const std::string& path : {bad_plain, bad_bgzf}) {
+    for (int threads : {1, 4}) {
+      for (size_t buf : {static_cast<size_t>(1) << 12,
+                         static_cast<size_t>(1) << 23}) {
+        GeneticMap m;
+        CHECK_ERROR(m.load(path, threads, buf),
+                    ", line 15001: invalid genetic position 'x'");
+      }
+    }
+  }
+}
+
 TEST(reader_two_files) {
   std::vector<std::string> sa = {"a1", "a2"}, sb = {"b1", "b2", "b3"};
   std::string va = write_file("xa.vcf", vcf_header(sa) +
@@ -343,6 +420,7 @@ TEST(reader_two_files) {
   Setup s;
   s.opt = ihs_options(va);
   s.opt.stat = Stat::XPEHH;
+  s.opt.stats = {Stat::XPEHH};
   s.opt.vcf_ref = vb;
   s.start();
   CHECK_EQ(s.layout.nrow, 5);
@@ -402,7 +480,7 @@ TEST(options) {
   CHECK_NEAR(o.max_extend, 1e6, 0);
   CHECK_EQ(o.map_file, std::string("m.map"));
   // the options reach the kernel through ehh::scan_params()
-  ehh::ScanParams p = ehh::scan_params(o.stat, true, o.scan_options());
+  ehh::ScanParams p = ehh::scan_params(o.stat, true, o.scan_options(o.stat));
   CHECK_EQ(p.stat, 0);
   CHECK(!p.xp);
   CHECK_NEAR(p.maf, 0.1, 0);
@@ -413,8 +491,8 @@ TEST(options) {
   CHECK_EQ(p.min_chunk, 2000);
   Options n;
   CHECK(parse({"nsl", "--vcf", "x.vcf", "--alt", "--trunc-ok"}, n));
-  CHECK_NEAR(n.max_extend, 100, 0);
-  p = ehh::scan_params(n.stat, false, n.scan_options());
+  CHECK_NEAR(n.max_extend_nsl, 100, 0);
+  p = ehh::scan_params(n.stat, false, n.scan_options(n.stat));
   CHECK_EQ(p.stat, 1);
   CHECK(!p.phased);
   CHECK(p.alt && p.trunc_ok);
@@ -423,7 +501,7 @@ TEST(options) {
   Options x;
   CHECK(parse({"xpnsl", "--vcf", "x.vcf", "--pops", "p", "--cutoff", "0.2",
                "--min-chunk", "100"}, x));
-  p = ehh::scan_params(x.stat, true, x.scan_options());
+  p = ehh::scan_params(x.stat, true, x.scan_options(x.stat));
   CHECK(p.xp);
   CHECK_EQ(p.stat, 1);
   CHECK_NEAR(p.cutoff, 0.2, 0); // applied to the pooled EHH
@@ -466,12 +544,178 @@ TEST(options) {
   CHECK_ERROR(parse({"foo"}, e), "unknown statistic");
 }
 
+// several statistics in one run (gensel ihs,nsl,ihh12)
+TEST(options_several_statistics) {
+  Options o;
+  CHECK(parse({"ihs,nsl,ihh12", "--vcf", "x.vcf", "--map", "m.map",
+               "--max-extend", "5e5", "--max-extend-nsl", "200", "--cutoff",
+               "0.1"}, o));
+  CHECK_EQ(o.stats.size(), 3u);
+  CHECK(o.stats[0] == Stat::IHS && o.stats[1] == Stat::NSL &&
+        o.stats[2] == Stat::IHH12);
+  CHECK_EQ(o.commands[1], std::string("nsl"));
+  CHECK(o.stat == Stat::IHS && o.uses_map() && !o.is_xp());
+  // --max-extend is in bp for iHS and iHH12, --max-extend-nsl in loci for
+  // nSL; the cutoff does not reach nSL (ehh::scan_params())
+  ehh::ScanParams p = ehh::scan_params(Stat::IHS, true,
+                                       o.scan_options(Stat::IHS));
+  CHECK_NEAR(p.max_extend, 5e5, 0);
+  CHECK_NEAR(p.cutoff, 0.1, 0);
+  p = ehh::scan_params(Stat::NSL, true, o.scan_options(Stat::NSL));
+  CHECK_NEAR(p.max_extend, 200, 0);
+  CHECK_NEAR(p.cutoff, 0, 0);
+  // without --max-extend-nsl, nSL keeps its default (100 loci)
+  Options d;
+  CHECK(parse({"ihs,nsl", "--vcf", "x.vcf", "--pmap", "--max-extend", "5e5"},
+              d));
+  CHECK_NEAR(ehh::scan_params(Stat::NSL, true, d.scan_options(Stat::NSL))
+               .max_extend, 100, 0);
+  // in a run of only nSL and XP-nSL, --max-extend is in loci, as for one
+  Options n;
+  CHECK(parse({"xpnsl,xpehh", "--vcf", "x.vcf", "--pops", "p", "--pmap",
+               "--max-extend-nsl", "50"}, n));
+  CHECK(n.is_xp());
+  CHECK_NEAR(n.max_extend_nsl, 50, 0);
+  CHECK_NEAR(n.max_extend, 1e6, 0);
+  Options m;
+  CHECK(parse({"nsl", "--vcf", "x.vcf", "--max-extend", "30"}, m));
+  CHECK_NEAR(m.max_extend_nsl, 30, 0);
+  Options e;
+  CHECK_ERROR(parse({"nsl", "--vcf", "x.vcf", "--max-extend", "30",
+                     "--max-extend-nsl", "40"}, e),
+              "can not be used together");
+  // single-population and XP statistics together: --pops is needed
+  CHECK_ERROR(parse({"ihs,xpehh", "--vcf", "x.vcf", "--pmap"}, e),
+              "needs two populations: --pops");
+  CHECK_ERROR(parse({"ihs,xpehh", "--vcf", "x.vcf", "--vcf-ref", "y.vcf",
+                     "--pmap"}, e),
+              "--vcf-ref can not be used with single-population");
+  Options mx;
+  CHECK(parse({"nsl,xpnsl,ihs", "--vcf", "x.vcf", "--pops", "p", "--pop",
+               "c", "--pop-a", "a", "--pop-b", "b", "--maf", "0.1", "--pmap"},
+              mx));
+  CHECK(mx.mixed() && mx.has_xp() && mx.has_single() && !mx.is_xp());
+  CHECK_EQ(mx.stats.size(), 3u);
+  CHECK_ERROR(parse({"ihs,ihs", "--vcf", "x.vcf", "--pmap"}, e),
+              "two statistics of the list are named 'ihs'");
+  CHECK_ERROR(parse({"ihs,foo", "--vcf", "x.vcf", "--pmap"}, e),
+              "unknown statistic 'foo'");
+  CHECK_ERROR(parse({"ihs,ihh12", "--vcf", "x.vcf", "--pmap", "--unphased"},
+                    e),
+              "--unphased does not apply to ihh12");
+  // an option applies if it applies to one of the statistics
+  CHECK(parse({"nsl,ihh12", "--vcf", "x.vcf", "--pmap", "--cutoff", "0.2"},
+              e));
+  // (--alt reaches nSL; iHH12 has no alt: ehh::scan_params())
+  Options a;
+  CHECK(parse({"nsl,ihh12", "--vcf", "x.vcf", "--pmap", "--alt"}, a));
+  CHECK(ehh::scan_params(Stat::NSL, true, a.scan_options(Stat::NSL)).alt);
+  CHECK(!ehh::scan_params(Stat::IHH12, true, a.scan_options(Stat::IHH12)).alt);
+}
+
+// a statistic several times with different parameters: options of the
+// items of the list (ihs:maf=0.01) and --multi-param files
+TEST(options_parameter_sets) {
+  Options o;
+  CHECK(parse({"ihs,ihs:maf=0.01:cutoff=0.1,nsl:max-extend=200:alt,"
+               "ihs:keep-low-freq:name=ihs_k",
+               "--vcf", "x.vcf", "--pmap", "--maf", "0.1", "--out", "r"}, o));
+  CHECK_EQ(o.runs.size(), 4u);
+  CHECK_EQ(o.stats.size(), 4u);
+  const std::vector<StatRun>& r = o.runs;
+  CHECK_EQ(r[0].name, std::string("ihs"));
+  CHECK_EQ(r[1].name, std::string("ihs_maf0.01_cutoff0.1"));
+  CHECK_EQ(r[2].name, std::string("nsl_max-extend200_alt"));
+  CHECK_EQ(r[3].name, std::string("ihs_k"));
+  CHECK_EQ(r[1].prefix, std::string("r"));
+  // the options of an item override those of the command line
+  CHECK_NEAR(r[0].maf, 0.1, 0);
+  CHECK_NEAR(r[1].maf, 0.01, 0);
+  CHECK_NEAR(r[1].cutoff, 0.1, 0);
+  CHECK_NEAR(r[0].cutoff, 0.05, 0);
+  CHECK_NEAR(r[2].max_extend, 200, 0);  // in loci for nSL
+  CHECK_NEAR(r[0].max_extend, 1e6, 0);
+  CHECK(r[2].alt && !r[0].alt && r[3].keep_low_freq);
+  // loci sets: (0.1, no) for ihs and nsl, (0.01, no), (0.1, yes)
+  std::vector<LociSet> sets = o.loci_sets();
+  CHECK_EQ(sets.size(), 3u);
+  std::vector<StatRun> rr = o.resolved_runs();
+  CHECK(rr[0].loci_set == 0 && rr[1].loci_set == 1 && rr[2].loci_set == 0 &&
+        rr[3].loci_set == 2);
+  Options e;
+  CHECK_ERROR(parse({"ihs:foo=1", "--vcf", "x.vcf", "--pmap"}, e),
+              "unknown option 'foo'");
+  CHECK_ERROR(parse({"xpehh:maf=0.1", "--vcf", "x.vcf", "--pops", "p",
+                     "--pmap"}, e),
+              "option maf does not apply to xpehh");
+  CHECK_ERROR(parse({"nsl:cutoff=0.1", "--vcf", "x.vcf"}, e),
+              "option cutoff does not apply to nsl");
+  CHECK_ERROR(parse({"ihs:maf", "--vcf", "x.vcf", "--pmap"}, e),
+              "option maf needs a value");
+  CHECK_ERROR(parse({"ihs:maf=0.6", "--vcf", "x.vcf", "--pmap"}, e),
+              "in 'ihs:maf=0.6': maf should be >= 0 and < 0.5");
+  CHECK_ERROR(parse({"ihs:alt=maybe", "--vcf", "x.vcf", "--pmap"}, e),
+              "alt should be yes or no");
+  CHECK_ERROR(parse({"ihs:name=a/b", "--vcf", "x.vcf", "--pmap"}, e),
+              "invalid name 'a/b'");
+  CHECK_ERROR(parse({"ihs:maf=0.1:maf=0.2", "--vcf", "x.vcf", "--pmap"}, e),
+              "option maf given twice");
+  CHECK_ERROR(parse({"ihs:maf=0.1,ihs:maf=0.1", "--vcf", "x.vcf", "--pmap"},
+                    e),
+              "named 'ihs_maf0.1'");
+
+  // --multi-param (selscan's format): the list for each set, outputs
+  // <out>.pconfig<i>; the options of an item override those of the set
+  std::string mp = write_file("mp.json",
+    "{\"params\": [ {\"maf\": 0.01, \"cutoff\": 0.1},\n"
+    "  {\"max-extend\": 500000, \"max-extend-nsl\": 50},\n  {} ]}\n");
+  Options m;
+  CHECK(parse({"ihs,nsl:maf=0.2", "--vcf", "x.vcf", "--pmap", "--out", "r",
+               "--multi-param", mp}, m));
+  CHECK_EQ(m.runs.size(), 6u);
+  CHECK_EQ(m.runs[0].prefix, std::string("r.pconfig0"));
+  CHECK_EQ(m.runs[5].prefix, std::string("r.pconfig2"));
+  CHECK_EQ(m.runs[1].name, std::string("nsl_maf0.2"));
+  CHECK_NEAR(m.runs[0].maf, 0.01, 0);
+  CHECK_NEAR(m.runs[0].cutoff, 0.1, 0);
+  CHECK_NEAR(m.runs[1].maf, 0.2, 0);    // the item's
+  CHECK_NEAR(m.runs[2].max_extend, 5e5, 0);
+  CHECK_NEAR(m.runs[3].max_extend, 50, 0);
+  CHECK_NEAR(m.runs[4].maf, 0.05, 0);   // the default
+  CHECK_EQ(m.loci_sets().size(), 3u);   // 0.01, 0.2, 0.05
+  // in a run of only nSL, max-extend is in loci
+  std::string mp2 = write_file("mp2.json",
+                               "{\"params\": [{\"max-extend\": 30}]}");
+  Options n;
+  CHECK(parse({"nsl", "--vcf", "x.vcf", "--multi-param", mp2}, n));
+  CHECK_NEAR(n.runs[0].max_extend, 30, 0);
+  // errors (as selscan's)
+  auto bad = [&](const std::string& text, const std::string& msg) {
+    std::string f = write_file("mp_bad.json", text);
+    CHECK_ERROR(parse({"ihs", "--vcf", "x.vcf", "--pmap", "--multi-param",
+                       f}, e), msg);
+  };
+  bad("{\"params\": []}", "non-empty \"params\" array");
+  bad("[1, 2]", "non-empty \"params\" array");
+  bad("{\"params\": [{\"maf\": 0.1,}]}", "expected a key");
+  bad("{\"params\": [{\"gap\": 1}]}", "unknown key \"gap\"");
+  bad("{\"params\": [{\"maf\": \"x\"}]}", "\"maf\" must be a number");
+  bad("{\"params\": [{\"max-extend\": 1.5}]}",
+      "\"max-extend\" must be an integer");
+  bad("{\"params\": [{\"maf\": 0.7}]}", "params[0]: maf should be");
+  bad("{\"params\": [3]}", "params[0] is not an object");
+  CHECK_ERROR(parse({"ihs", "--vcf", "x.vcf", "--pmap", "--multi-param",
+                     tmp_path("no_such.json")}, e),
+              "could not open --multi-param file");
+}
+
 TEST(layout_xp_with_pops) {
   std::string path = write_file("xp_layout.vcf", vcf_header(S4) +
     vcf_row("1", 100, "a", "A", "T", {"0|1", "0|0", "1|1", "0|0"}));
   Setup s;
   s.opt = ihs_options(path);
   s.opt.stat = Stat::XPNSL;
+  s.opt.stats = {Stat::XPNSL};
   s.opt.pops_file = write_file("xp3.txt", "s1\tA\ns2\tB\ns3\tC\n");
   CHECK_ERROR(s.start(), "set --pop-a and --pop-b");
   s.opt.pop_a = "C";
@@ -481,6 +725,56 @@ TEST(layout_xp_with_pops) {
   CHECK_EQ(s.layout.pops[0].rows.size(), 1u);
   CHECK_EQ(s.layout.row_of_sample[1], -1); // s2 (B) is not analysed
   CHECK_EQ(s.layout.nrow, 2);
+}
+
+// single-population and XP statistics together: the populations of the
+// single-population statistics, then those of the pair; a role slot for the
+// pair
+TEST(layout_and_roles_mixed) {
+  std::string pops = write_file("mixed.txt", "s1\tA\ns2\tA\ns3\tB\ns4\tC\n");
+  std::string path = write_file("mixed.vcf", vcf_header(S4) +
+    // C monomorphic, the pair segregating
+    vcf_row("1", 100, "a", "A", "T", {"0|1", "0|0", "0|0", "0|0"}) +
+    // monomorphic everywhere: not stored
+    vcf_row("1", 200, "b", "A", "T", {"0|0", "0|0", "0|0", "0|0"}) +
+    // C segregating, the pair monomorphic
+    vcf_row("1", 300, "c", "A", "T", {"0|0", "0|0", "0|0", "0|1"}));
+  Setup s;
+  s.opt = ihs_options(path);
+  s.opt.stats = {Stat::IHS, Stat::XPEHH};
+  s.opt.pops_file = pops;
+  s.opt.pops = {"C"};
+  s.opt.pop_a = "A";
+  s.opt.pop_b = "B";
+  s.start();
+  CHECK_EQ(s.layout.pops.size(), 3u);
+  CHECK_EQ(s.layout.pops[0].name, std::string("C"));
+  CHECK_EQ(s.layout.n_single, 1);
+  CHECK_EQ(s.layout.xp_a, 1);
+  CHECK_EQ(s.layout.xp_b, 2);
+  CHECK_EQ(s.layout.n_roles, 4);
+  CHECK_EQ(s.layout.xp_slot, 3);
+  ChromData cd;
+  CHECK(s.reader->next_chromosome(cd));
+  CHECK_EQ(cd.n_sites(), 3u);
+  CHECK_EQ(cd.n_roles, 4);
+  // slots: C, A and B (no role of their own), the pair (which uses the
+  // loci segregating in the two populations together)
+  const std::vector<unsigned char> roles = {0, 0, 0, 1,  0, 0, 0, 0,
+                                            1, 0, 0, 0};
+  CHECK(cd.retained == roles);
+  CHECK(cd.core == roles);
+  CHECK_EQ(cd.ncol, 2u); // site b is used by none
+  CHECK_NEAR(cd.freq(0, 1), 0.25, 1e-12); // A
+  CHECK_NEAR(cd.freq(2, 0), 0.5, 1e-12);  // C
+  // a missing genotype in a population of the pair is an error, as with
+  // only XP statistics
+  Setup m;
+  m.opt = s.opt;
+  m.opt.vcf = write_file("mixed_missing.vcf", vcf_header(S4) +
+    vcf_row("1", 100, "a", "A", "T", {"0|1", "0|0", ".|.", "0|1"}));
+  m.start();
+  CHECK_ERROR(m.reader->next_chromosome(cd), "in population B");
 }
 
 static void check_chrom_equal(const ChromData& a, const ChromData& b) {
@@ -620,6 +914,7 @@ TEST(reader_multithreaded_two_files_mismatch_buffers) {
   Setup s1, s4;
   s1.opt = ihs_options(pa);
   s1.opt.stat = Stat::XPEHH;
+  s1.opt.stats = {Stat::XPEHH};
   s1.opt.vcf_ref = pb;
   s1.opt.threads = 1;
   s1.start(1 << 23, 1 << 23);
@@ -702,6 +997,7 @@ TEST(reader_multithreaded_error_order) {
     Setup h12;
     h12.opt = ihs_options(path);
     h12.opt.stat = Stat::IHH12;
+    h12.opt.stats = {Stat::IHH12};
     h12.opt.threads = 4;
     h12.start();
     CHECK_ERROR(h12.reader->next_chromosome(cd), "1:2600 (r25)");
