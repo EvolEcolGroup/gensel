@@ -100,6 +100,16 @@ gensel ihs,nsl,ihh12 --vcf chr2.vcf.gz --map chr2.map --pops populations.txt \
 # iHS in every population, and XP-EHH of pop1 against pop2, in one run
 gensel ihs,xpehh --vcf chr2.vcf.gz --map chr2.map --pops populations.txt \
   --pop-a pop1 --pop-b pop2 --threads 4 --out results/chr2
+
+# iHS with two minimum allele frequencies, in one run
+# (results/chr2.<pop>.ihs.tsv and results/chr2.<pop>.ihs_maf0.01.tsv)
+gensel ihs,ihs:maf=0.01 --vcf chr2.vcf.gz --map chr2.map \
+  --pops populations.txt --out results/chr2
+
+# iHS and nSL for each set of parameters of a JSON file (selscan's
+# --multi-param): results/chr2.pconfig0.*, results/chr2.pconfig1.*, ...
+gensel ihs,nsl --vcf chr2.vcf.gz --map chr2.map --pops populations.txt \
+  --multi-param params.json --out results/chr2
 ```
 
 ### Several statistics in one run
@@ -127,6 +137,62 @@ the work), while each statistic scores the cores itself.
   populations of `--pop` (default: every population of `--pops`), and the
   cross-population ones for `--pop-a` against `--pop-b`.
 - `ihh12` needs phased data, so it can not be combined with `--unphased`.
+
+### Several sets of parameters in one run
+
+A statistic can also appear several times in one run, with different
+parameters (e.g. iHS with several values of `--maf`, as a check of the
+results), in two ways, which can be combined. The results are the same as
+those of one run per set of parameters, but the VCF is read once, and the
+statistics with the same loci (the same `maf` and `keep-low-freq` for the
+single-population statistics; all of them for XP) share the pass over each
+chromosome.
+
+**Options of a statistic of the list**, after `:`, override those of the
+command line for that statistic: `maf`, `keep-low-freq`, `cutoff`,
+`max-extend` (in bp, or in loci for `nsl` and `xpnsl`), `gap-scale`,
+`max-gap`, `trunc-ok`, `alt` (the last four as `alt` or `alt=yes`, and
+`alt=no`), and `name`, the name of its output files, which by default is
+the statistic followed by its options:
+
+```sh
+# iHS with maf 0.05 (the default) and 0.01, nSL with --alt and up to 200
+# loci, and iHS keeping the low-frequency loci, named ihs_klf
+gensel ihs,ihs:maf=0.01,nsl:alt:max-extend=200,ihs:keep-low-freq:name=ihs_klf \
+  --vcf chr2.vcf.gz --map chr2.map --pops populations.txt --out results/chr2
+```
+
+writes, for each population, `results/chr2.<pop>.ihs.tsv`,
+`results/chr2.<pop>.ihs_maf0.01.tsv`,
+`results/chr2.<pop>.nsl_alt_max-extend200.tsv` and
+`results/chr2.<pop>.ihs_klf.tsv`, each with its log
+(`results/chr2.ihs_maf0.01.log`, ...). Two statistics of the list can not
+have the same name: `gensel ihs,ihs` is an error.
+
+**`--multi-param <file>`** runs the whole list for each set of parameters
+of a JSON file, in the format of selscan 3.1's `--multi-param`: an object
+with an array `params` of sets, each with any of `maf`, `cutoff`,
+`max-extend` and `max-extend-nsl` (as the options of the same names; any
+other key is an error). For example, with `params.json`
+
+```json
+{
+  "params": [
+    {"maf": 0.01},
+    {"maf": 0.05, "cutoff": 0.1},
+    {"maf": 0.1, "max-extend": 500000, "max-extend-nsl": 200}
+  ]
+}
+```
+
+`gensel ihs,nsl --multi-param params.json --out results/chr2 ...` writes
+the outputs of the first set as `results/chr2.pconfig0.<pop>.ihs.tsv`,
+`results/chr2.pconfig0.<pop>.nsl.tsv` and their logs, of the second as
+`results/chr2.pconfig1.*`, and so on, as selscan does. A set takes the
+values of the command line for the keys it does not give, and the options
+of a statistic of the list override those of every set
+(`gensel ihs,nsl:maf=0.2 --multi-param params.json` computes nSL with
+`maf` 0.2 in every set).
 
 ### Input
 
@@ -170,7 +236,10 @@ the work), while each statistic scores the cores itself.
 `--out <prefix>` writes, for each statistic and each population analysed
 (single-population statistics), a tab-separated file
 `<prefix>[.<population>].<statistic>.tsv` with a header, and a log
-`<prefix>.<statistic>.log` with the parameters, the numbers of sites read,
+`<prefix>.<statistic>.log` (with several sets of parameters, the name of
+the statistic is that of its set: see
+[Several sets of parameters in one run](#several-sets-of-parameters-in-one-run))
+with the parameters, the numbers of sites read,
 skipped, retained and scored, and the loci without a score by reason. The
 columns are those of the corresponding `tidygensel` function, in the same
 order:
@@ -251,8 +320,10 @@ timing a few values.
   the results of `tidygensel` on the same data (made by
   `tests/data/make_expected.R`), locus by locus;
 - runs of several statistics (`tests/run_multi.cmake`; one kind, and both
-  kinds mixed): every output byte-identical to that of the statistic's own
-  run.
+  kinds mixed), and of several sets of parameters (`tests/run_params.cmake`;
+  options of the statistics of the list, and `--multi-param`): every output
+  byte-identical to that of the statistic's own run with the same
+  parameters.
 
 With `-DGENSEL_E2E_TESTS=ON` (and R with `tidygensel` and `tidypopgen`
 installed), `tests/e2e/compare_tidygensel.R` also runs both programs on
