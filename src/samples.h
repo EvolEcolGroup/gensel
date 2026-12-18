@@ -22,8 +22,19 @@ struct SampleLayout {
   std::vector<int> row_of_sample_ref;
   int nrow = 0;                // number of rows (analysed samples)
   std::vector<int> row_group;  // population (index in pops) of each row
-  // the populations analysed: for XP statistics, exactly two (A, then B)
+  // the populations analysed (the groups of rows): those of the
+  // single-population statistics first (n_single), then those of the XP
+  // pair that are not among them; only XP statistics: exactly two (A, then
+  // B)
   std::vector<Population> pops;
+  int n_single = 0;            // groups of the single-population statistics
+  int xp_a = -1, xp_b = -1;    // groups of the XP pair (A, B), or -1
+  // the roles of a site (ChromData::retained, core): one slot per group
+  // (the single-population role, or, with only XP statistics, the role of
+  // the pair in both), plus, with both kinds of statistics, a slot for the
+  // role of the pair (xp_slot = pops.size())
+  int n_roles = 0;
+  int xp_slot = -1;            // slot of the pair's role, or -1
   // for the log
   size_t n_vcf_samples = 0, n_vcf_ref_samples = 0;
   size_t n_not_in_pops = 0;    // samples of the VCF not listed in --pops

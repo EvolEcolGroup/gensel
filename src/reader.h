@@ -19,21 +19,24 @@
 namespace gensel {
 
 // The sites of one chromosome: all the biallelic SNPs kept by the filters,
-// with the allele counts of each population and the role of the site in
-// each (ehh::locus_role(): for XP statistics, the role of the site for the
-// two populations together, stored for both); the genotypes are stored only
-// for the sites used by at least one population.
+// with the allele counts of each population and the roles of the site
+// (ehh::locus_role(), in the slots of SampleLayout::n_roles: the role in
+// each population, or, for XP statistics, the role of the site for the two
+// populations together, stored for both, or, with both kinds of
+// statistics, in a slot of its own); the genotypes are stored only for the
+// sites used by at least one population.
 struct ChromData {
   std::string name;
   int n_groups = 0;
+  int n_roles = 0;
   size_t nrow = 0;
   // sites, in order
   std::vector<long long> pos;
   std::vector<size_t> id_end; // site k's id is ids[id_end[k-1], id_end[k])
   std::string ids;
   std::vector<double> n_alt, n_valid;   // [k * n_groups + g]
-  std::vector<unsigned char> retained;  // [k * n_groups + g]: used by group g
-  std::vector<unsigned char> core;      // [k * n_groups + g]: a core of g
+  std::vector<unsigned char> retained;  // [k * n_roles + r]: used by slot r
+  std::vector<unsigned char> core;      // [k * n_roles + r]: a core of r
   std::vector<int> col;                 // column in geno, or -1
   // stored loci
   ByteBuffer geno;                      // nrow x ncol, column-major
@@ -132,6 +135,9 @@ class InputReader {
   std::vector<unsigned char> batch_retained_, batch_core_, batch_stored_;
   std::vector<unsigned char> batch_cols_;
 
+  // the statistic whose roles are computed (ehh::locus_role(): the same for
+  // all statistics of a kind), for each kind
+  Stat single_stat_ = Stat::IHS, xp_stat_ = Stat::XPEHH;
   // consecutive_rows() of the samples of each file, and the runs of rows of
   // each group (computed once)
   int first_row_a_ = -1, first_row_b_ = -1;

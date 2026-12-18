@@ -13,9 +13,16 @@ namespace gensel {
 using Stat = ehh::Statistic;
 
 struct Options {
-  Stat stat = Stat::IHS;
-  std::string command;       // ihs, nsl, ihh12, xpehh, xpnsl
-                             // (ehh::statistic_name())
+  // the statistics of the run (several, given as a comma-separated list,
+  // e.g. ihs,nsl,ihh12: they share the reading of the input and, as they
+  // use the same loci, the pass over each chromosome); single-population
+  // and cross-population statistics may be mixed (ihs,xpehh: one reading,
+  // one pass for each kind)
+  std::vector<Stat> stats{Stat::IHS};
+  std::vector<std::string> commands; // their names (ehh::statistic_name())
+  Stat stat = Stat::IHS;     // the first statistic
+  std::string command;       // ihs, nsl, ihh12, xpehh, xpnsl, or the list
+                             // of the statistics as given
   std::string command_line;  // as typed, for the log
   // input
   std::string vcf, vcf_ref, pops_file, map_file;
@@ -25,7 +32,10 @@ struct Options {
   // parameters (defaults as tidygensel and selscan)
   double maf = 0.05;
   double cutoff = 0.05;
-  double max_extend = 1e6;   // 100 for nSL and XP-nSL
+  double max_extend = 1e6;   // in bp (iHS, iHH12, XP-EHH)
+  double max_extend_nsl = 100; // in loci (nSL, XP-nSL): --max-extend-nsl,
+                               // or --max-extend in a run of only nSL and
+                               // XP-nSL
   double gap_scale = 20000;
   double max_gap = 200000;
   bool keep_low_freq = false;
@@ -44,14 +54,33 @@ struct Options {
   bool all_loci = false;
   bool quiet = false;
 
-  bool is_xp() const { return ehh::is_xp(stat); }
-  // statistics that integrate over distances (and need --map or --pmap)
-  bool uses_map() const {
-    return stat == Stat::IHS || stat == Stat::IHH12 || stat == Stat::XPEHH;
+  // the kinds of statistics of the run
+  bool has_xp() const {
+    for (Stat s : stats) if (ehh::is_xp(s)) return true;
+    return false;
   }
-  // the options that reach the kernel; ehh::scan_params() adds the fixed
-  // settings of each statistic (e.g. no cutoff for nSL, no maf for XP)
-  ehh::ScanOptions scan_options() const;
+  bool has_single() const {
+    for (Stat s : stats) if (!ehh::is_xp(s)) return true;
+    return false;
+  }
+  bool is_xp() const { return !has_single(); }      // only XP statistics
+  bool mixed() const { return has_xp() && has_single(); }
+  bool has(Stat s) const {
+    for (Stat t : stats) if (t == s) return true;
+    return false;
+  }
+  // statistics that integrate over distances (and need --map or --pmap)
+  static bool uses_map(Stat s) {
+    return s == Stat::IHS || s == Stat::IHH12 || s == Stat::XPEHH;
+  }
+  bool uses_map() const {
+    for (Stat s : stats) if (uses_map(s)) return true;
+    return false;
+  }
+  // the options of statistic s that reach the kernel; ehh::scan_params()
+  // adds the fixed settings of each statistic (e.g. no cutoff for nSL, no
+  // maf for XP)
+  ehh::ScanOptions scan_options(Stat s) const;
 };
 
 // Parse the command line. Returns false if the program should stop without
