@@ -13,13 +13,14 @@ give the kernel (`src/ehh_core.*` of tidygensel, shared through the submodule
 aim is 4x less memory for the genotype matrix, and less time: the kernel can
 then skip its byte decoding and its own repacking of the alleles.
 
-Status (2026-12-18): the gensel side that does not touch the kernel is done
-on `feat/packed-genotypes` (local, not pushed): population-ordered rows
-(`43ab199`, test `021124c`) and packed storage in the reader (`fe8b5bc`),
-with a temporary expansion back to bytes in `scan.cpp`. Changes to the
-kernel wait for tidygensel `dev` to have the merged speed stack (iHH12
-sharing the curve pass, binned decay guesses, reuse of neighbouring cores),
-and for Andrea's go-ahead.
+Status (2026-12-18, late): done, local, not pushed. tidygensel
+`perf/packed-input` (worktree `~/git/tidygensel_packed`; `ad08a1f` packed
+input, `578dd1d` merge of dev 3fd9688, `5640ef1` and `d164e9b` tests,
+`6c2f13b` NEWS and 0.1.2.9006) gives the kernel the packed input; gensel
+`feat/packed-genotypes` scans with it (`32c1b93`, submodule at `6c2f13b`;
+`d02b287` README and 0.1.2.9001; `19b2a06` SSE2 packing). Outputs are
+identical to the byte path everywhere checked; peak memory is about half
+(the matrix a quarter); times are unchanged to slightly faster (Numbers).
 
 ## Design decisions
 
@@ -67,12 +68,12 @@ The proposed kernel interface (ehh_core.h, beside `GenotypeMatrix` and
 // column has any). As with ByteCode's -1 entries, a missing genotype in a
 // task stops its sweeps with an error.
 struct PackedGenotypeMatrix {
-  const uint64_t* base;
-  size_t nrow;
-  size_t ncol;
-  size_t words_per_col;           // >= ceil(2 * nrow / 64)
-  const int64_t* missing_index;   // ncol entries, or null
-  const uint64_t* missing;
+  const uint64_t* base = nullptr;
+  size_t nrow = 0, ncol = 0;
+  size_t words_per_col = 0;                // >= ceil(2 * nrow / 64)
+  const int64_t* missing_index = nullptr;  // ncol entries, or null
+  const uint64_t* missing = nullptr;
+  size_t n_masks = 0;                      // masks at missing
 };
 
 int validate_tasks(const PackedGenotypeMatrix& g,
@@ -86,43 +87,47 @@ int run_scan(const PackedGenotypeMatrix& g,
 ```
 
 No ByteCode: the meaning of the bits is fixed. `validate_tasks()` also
-checks `words_per_col` and the mask index (a new code, or `VAL_LENGTHS`).
+checks the matrix (`VAL_MATRIX`): `words_per_col` too small, a null base
+with columns, a null `missing` with masks, a mask index out of range.
 
 ### Inside the kernel
 
 Only `Pbwt::update*` uses the decoded alleles: the scorers read the PBWT
 state (`pb.a`, `pb.d`, `pb.cnt`). So the packed input changes the
 per-locus step of `run_sweep()` and of the warm-up passes of `run_tasks()`
-(decode, then update), and nothing downstream.
+(load a column, then update), and nothing downstream.
 
-- **Column source.** At the start of a sweep, the task's rows are turned
-  into runs of consecutive rows. For each column, the packed source:
-  1. checks the missing mask, if the column has one: the task's bits of the
-     mask (taken like the genotype bits below) must all be 0, or the sweep
-     stops with the error, exactly as the byte path does;
-  2. gives the task's haplotype bits. One run (a contiguous task): a pointer
-     into the column and a bit offset `2 * row0`, with no copy. Several runs
-     (an XP task whose two populations are not adjacent, or tidygensel's
-     arbitrary rows): the runs' bit ranges are copied one after the other
-     into a scratch buffer of `ceil(M / 64)` words, with shifts (a funnel
-     copy, two loads and two shifts per word);
-  3. counts the alleles with `popcount` (phased: `cnt[1]` = number of 1 bits,
-     `cnt[0] = M - cnt[1]`; unphased: the number of 11 pairs and of 01/10
-     pairs).
-- **Phased update.** `update_2_packed()` already reads one bit per
-  haplotype from `xbits`. Split it into "pack the bytes" and
-  `update_2_bits(k, const uint64_t* bits, bit_offset, cnt)`; the byte path
-  calls both (same result as now), the packed path only the second. Below
-  `pack_min` haplotypes (32,768), where the byte update is faster because the
-  bytes fit in L1, the packed path either reads the bits directly or expands
-  them to bytes (16 or 32 bytes per SIMD step, 4-8x cheaper than the
-  table decode) and calls `update_2()`: to be decided by timing (see below).
-- **Unphased update.** `update_3()` needs a code 0/1/2 per individual:
-  expand the bit pairs (dosage = b1 + b2) into the byte buffer with SIMD,
-  then `update_3()` as now.
-- **SIMD.** The expansions get scalar, SSE2 and AVX2 versions behind the
-  same `simd_level()` switch as the rest, so the forced-path test covers
-  them.
+- **Column sources.** `run_sweep()`, `run_tasks()` and the warm-ups are
+  templates on the source (`ByteSource` with the Decoder, or
+  `PackedSource`), and read columns through `ColumnsOf<Src>::type`:
+  `ByteColumns` (the old decode, unchanged) or `PackedColumns`.
+- **`PackedColumns::load()`**, per column:
+  1. if the column has a mask, the task's bits of it are gathered (one bit
+     per row, `gather_rows()`): any set bit stops the sweep with the
+     error, as a -1 of ByteCode does;
+  2. the task's 2 bits per row are gathered into `xb_` (`gather_rows()`:
+     the rows are turned into runs once per sweep; one run starting at a
+     word boundary is a `memcpy` and a masked tail, other runs a funnel
+     copy, `read_bits()` plus `BitWriter`);
+  3. the counts: phased, popcount of `xb_`; unphased, popcount of
+     `a & b` (dosage 2) and `a ^ b` (dosage 1) over the two bit planes,
+     and the dosages expanded into bytes (`x_`) for `update_3()`.
+- **`PackedColumns::update()`**: unphased, `pb.update(x_)`; phased, from
+  `pack_min` haplotypes `update_2_bits(xb_)` (the second half of the old
+  `update_2_packed()`, which now packs then calls it); below, the bits are
+  expanded into bytes (`expand_bits()`: AVX2 32 at a time, SSE2 16, or
+  scalar) and `update_2()` runs as for the bytes.
+- **Reuse of neighbouring cores** (tidygensel #53, merged into the branch
+  in `578dd1d`): `run_sweep()` asks the source whether the locus is the
+  same as, or the complement of, the last polymorphic one kept
+  (`same_as_prev()`, `complement_of_prev()`, `keep_as_prev()`).
+  `ByteColumns` compares the bytes as #53 did; `PackedColumns` compares
+  the bit words when phased (complement: XOR all ones over the M bits), the
+  dosage bytes when unphased.
+- **Not taken:** reading the bits in place without the copy into `xb_`
+  (the copy is a `memcpy` of M/8 bytes for contiguous rows), and a SIMD
+  `update_2()` on bits below `pack_min` (the byte update is faster while
+  the bytes fit in L1).
 
 ### In gensel
 
@@ -140,30 +145,33 @@ per-locus step of `run_sweep()` and of the warm-up passes of `run_tasks()`
   change, but its contiguous fast path (`first_row`) then serves only the
   runs without `--pops`. `consecutive_rows()` still applies to those.
 - `scan.cpp` builds `PackedGenotypeMatrix` and calls the packed
-  `run_scan()`, without `ByteCode`.
-- Until the kernel has the packed input, `scan.cpp` expands each chromosome
-  back into bytes before calling the byte kernel (a temporary step, never
-  merged), so that the reader can be checked against the 20 ctest tests and
-  whole real runs now.
+  `run_scan()`, without `ByteCode` (`32c1b93`; the temporary expansion
+  back to bytes of `fe8b5bc` is gone, and so is `unpack_column()`).
+- `pack_column()` packs 32 rows per word with SSE2 (`19b2a06`: two byte
+  compares and a movemask per 16 rows, the bits spread to the even and odd
+  bits of the word).
 
 ### Checks that guard it
 
-- Bit-identical outputs to the byte path:
-  - tidygensel: `benchmarks/save_outputs.R` and `compare_outputs.R` at
-    tolerance 0 (the byte path must not change at all);
-  - a new tidygensel test that runs the packed and the byte input on the
-    same genotypes (phased and unphased, contiguous and scattered rows, a
-    missing genotype in a task and one outside every task) and compares the
-    outputs exactly, under every forced SIMD path
-    (`ehh_simd_level_cpp()`); it needs an internal Rcpp entry that packs an
-    FBM and calls the packed `run_scan()` (used by the tests only);
-  - gensel: ctest (20 tests) in Release, Debug+ASan and Debug+UBSan, plus a
-    unit test of the packing (bytes to packed and back, masks), and a
-    regression run with interleaved populations;
-  - whole runs on real VCFs, old gensel against new, compared with `cmp`.
-- Each new test is shown to catch its bug by a deliberate break (mutation):
-  e.g. swap the two bits of a pair, drop the mask check, an off-by-one in the
-  funnel copy.
+- tidygensel, test-kernel_edge_cases.R: "the packed input gives the
+  results of the bytes, on every path" (150 haplotypes, 120 loci with
+  repeated, complementary and near-repeated neighbours and spread-out
+  homozygous loci; contiguous, shifted and scattered rows; XP populations
+  of period 3; 6 configurations, 1 and 4 threads, scalar/SSE2/AVX2,
+  `pack_min` 0 and 1000; missing genotypes whose mask bits cross a word);
+  the missing-genotype tests run both inputs; the forced-path test of
+  test-scan_multi.R also runs with `options(tidygensel.packed_input =
+  TRUE)`, which makes the R scans pack the FBM (`PackedCopy` in
+  `ehh_scan.cpp`; tests only).
+- gensel: `kernel_packed_input` (test_scores.cpp: the packed and byte
+  inputs agree, missing genotypes outside the task ignored and inside it
+  an error, and the `VAL_MATRIX` checks, which the R wrapper cannot reach);
+  `pack_column_round_trip`, `reader_packed_genotypes_and_masks`,
+  `reader_populations`, `layout_xp_with_pops`.
+- Each was mutation-checked (Numbers). Mutants left uncaught are
+  equivalent: a broken `keep_as_prev()` or a complement test that never
+  succeeds only turns off the reuse of neighbouring cores (results
+  unchanged); a mutant that crashes R counts as caught.
 
 ## Expected effect
 
@@ -217,7 +225,40 @@ loci, so the numbers are larger, with the same ratio.)
 | whole runs, dev against `fe8b5bc` (rows by population, packed reader, temporary expansion): output files compared with `cmp` | 68 of 68 identical (iHS, nSL, iHH12, XP-EHH, XP-nSL, mixed; phased and unphased; missing masks; `--skip-missing-sites`; 1-4 threads) | laptopX1gen14 | `fe8b5bc` | 2026-12-18 |
 | gensel ctest, Release, Debug+ASan, Debug+UBSan | 20/20 each; unit tests 38, 136,732 checks | laptopX1gen14 | `fe8b5bc` | 2026-12-18 |
 | mutations of the packing (swapped 0\|1 and 1\|0 bits, short last word, no mask, mask lost across batches, wrong mask index, unpack ignoring the mask) | 6 of 6 caught by the new tests | laptopX1gen14 | `fe8b5bc` | 2026-12-18 |
-| timings | none yet: on manica01 once the kernel side exists | | | |
+| whole runs, gensel bytes (dev `86c13fa` on tidygensel dev `3fd9688`) against packed (`d02b287` on `6c2f13b`), 8 threads, on the benchmark data (chr19, chr1, xp_chr1, scale_100k, scale_500k, chr1 with 26 populations), compared with `cmp` | 32 of 32 output files identical | manica01 | `d02b287` | 2026-12-18 |
+| whole tidygensel runs, `save_outputs.R`/`compare_outputs.R` at tolerance 0 on S_v2, L_v2 (all sets) and W_v2: dev against the branch on bytes and on the packed input | all results match | laptopX1gen14 | `6c2f13b` | 2026-12-18 |
+| gensel ctest on the packed kernel, Release, Debug+ASan, Debug+UBSan; whole runs against dev | 20/20 each; 72 of 72 output files identical | laptopX1gen14 | `32c1b93` | 2026-12-18 |
+| mutations of the kernel's packed input (bit copies across words, aligned tails, the missing check, the counts, the SIMD expansions, the comparisons with the previous locus) | all caught except the equivalent ones (see Checks) | laptopX1gen14 | `d164e9b` | 2026-12-18 |
+| SSE2 `pack_column()`: cycles of a whole gensel iHS run (simulated L as BGZF, 1 thread) | -2 to -3% | laptopX1gen14 (indicative) | `19b2a06` | 2026-12-18 |
+
+Timings, bytes against packed, medians of 6 alternated rounds (min-max), wall
+time of the whole gensel run (reading included), and its peak RSS
+(manica01, 1 thread on core 2, 8 threads on P-cores 0-7 with
+`OMP_PROC_BIND=close OMP_PLACES=cores`; 2026-12-18; `86c13fa`+`3fd9688`
+against `d02b287`+`6c2f13b`; data in
+`~/project_temp/claude/tidygensel/bench/filtered/` with `*.gensel.map`;
+iHS unless stated; chr19 is NYGC 3,202 individuals, chr1 phase 3 2,504):
+
+| data | threads | bytes s | packed s | change | cycles | peak RSS bytes -> packed (MB) |
+|---|---|---|---|---|---|---|
+| chr19 | 1 | 8.16 (8.12-8.57) | 8.00 (7.95-8.15) | -2.0% | -1.1% | 659 -> 280 |
+| chr19 | 8 | 1.56 (1.54-1.60) | 1.55 (1.48-1.60) | -0.3% | -0.5% | 669 -> 287 |
+| chr1 | 1 | 21.25 (21.14-21.55) | 20.76 (20.72-21.69) | -2.3% | -1.3% | 1734 -> 796 |
+| chr1 | 8 | 4.24 (4.20-4.90) | 4.02 (3.98-4.18) | -5.2% | -0.9% | 1769 -> 808 |
+| xp_chr1 (CEU, CHB), XP-EHH | 1 | 5.52 (5.51-5.75) | 5.43 (5.41-5.45) | -1.6% | -1.1% | 550 -> 402 |
+| xp_chr1 (CEU, CHB), XP-EHH | 8 | 1.44 (1.43-1.48) | 1.40 (1.38-1.49) | -3.1% | -1.8% | 587 -> 429 |
+| scale_100k | 1 | 3.92 (3.91-3.92) | 3.65 (3.64-3.72) | -6.9% | -5.1% | 603 -> 199 |
+| scale_100k | 8 | 0.73 (0.73-0.73) | 0.66 (0.66-0.66) | -9.6% | -7.5% | 666 -> 262 |
+| scale_500k | 1 | 19.37 (19.34-19.38) | 18.08 (18.02-18.41) | -6.6% | -4.8% | 2734 -> 758 |
+| scale_500k | 8 | 12.00 (11.93-12.08) | 10.82 (10.79-10.90) | -9.8% | -9.5% | 3039 -> 1072 |
+| chr1, 26 populations, iHS + XP-EHH (CEU, CHB) | 8 | 13.62 (13.58-13.80) | 13.36 (13.20-16.81) | -2.0% | +0.9% | 8928 -> 5912 |
+
+So: the same speed or slightly faster on real chromosomes, 7-10% faster
+at 100,000-500,000 haplotypes, and 2.2-3.6x less peak memory (the matrix is
+a quarter; the rest is the reader's batches, the kernel's buffers and the
+results). Driver: `~/project_temp/claude/gensel/driver.sh` on manica01
+(copy in `~/project_temp/claude/gensel/m01/` on laptopX1gen14), results in
+`~/project_temp/claude/gensel/run/times.tsv` there.
 
 To reproduce the comparisons: build dev (worktree `~/git/gensel_base`) and the
 branch in Release under `~/project_temp/claude/gensel/build_{base,new}`, run
