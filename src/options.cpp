@@ -115,9 +115,10 @@ const char* main_usage =
   "  xpehh   cross-population EHH (XP-EHH)\n"
   "  xpnsl   cross-population nSL (XP-nSL)\n"
   "\n"
-  "Several statistics of the same kind (single-population, or\n"
-  "cross-population) can be computed in one run, which reads the input\n"
-  "once: give them as a comma-separated list, e.g. 'gensel ihs,nsl,ihh12'.\n"
+  "Several statistics can be computed in one run, which reads the input\n"
+  "once: give them as a comma-separated list, e.g. 'gensel ihs,nsl,ihh12'\n"
+  "or 'gensel ihs,nsl,xpehh' (single-population and cross-population\n"
+  "statistics together need --pops, with --pop-a and --pop-b).\n"
   "\n"
   "Run 'gensel <statistic> --help' for the options of each statistic.\n"
   "Other options: --help, --version.\n";
@@ -291,11 +292,6 @@ bool parse_options(int argc, char** argv, Options& opt) {
       throw Error("unknown statistic '" + c + "'");
     }
     if (bit & stat_bit(s)) throw Error("statistic " + c + " given twice");
-    if (!opt.stats.empty() && ehh::is_xp(s) != ehh::is_xp(opt.stats[0])) {
-      throw Error("single-population statistics (ihs, nsl, ihh12) and "
-                  "cross-population statistics (xpehh, xpnsl) can not be "
-                  "computed in the same run");
-    }
     opt.stats.push_back(s);
     opt.commands.push_back(c);
     bit |= stat_bit(s);
@@ -440,7 +436,12 @@ bool parse_options(int argc, char** argv, Options& opt) {
                   "physical distances");
     }
   }
-  if (opt.is_xp()) {
+  if (opt.mixed() && !opt.vcf_ref.empty()) {
+    throw Error("--vcf-ref can not be used with single-population "
+                "statistics: with both kinds of statistics, give the "
+                "populations with --pops (and --pop-a and --pop-b)");
+  }
+  if (opt.has_xp()) {
     if (!opt.vcf_ref.empty()) {
       if (!opt.pops_file.empty()) {
         throw Error("--vcf-ref and --pops can not be used together (with "
@@ -451,14 +452,16 @@ bool parse_options(int argc, char** argv, Options& opt) {
         throw Error("--pop-a and --pop-b need --pops");
       }
     } else if (opt.pops_file.empty()) {
-      throw Error(cmd + " needs two populations: --vcf-ref, or --pops "
+      throw Error(cmd + " needs two populations: " +
+                  (opt.mixed() ? "" : "--vcf-ref, or ") + "--pops "
                   "(with --pop-a and --pop-b)");
     }
     if (opt.pop_a.empty() != opt.pop_b.empty()) {
       throw Error("set both --pop-a and --pop-b (or neither, if --pops has "
                   "exactly two populations)");
     }
-  } else if (!opt.pops.empty() && opt.pops_file.empty()) {
+  }
+  if (opt.has_single() && !opt.pops.empty() && opt.pops_file.empty()) {
     throw Error("--pop needs --pops");
   }
   return true;

@@ -15,8 +15,9 @@ using Stat = ehh::Statistic;
 struct Options {
   // the statistics of the run (several, given as a comma-separated list,
   // e.g. ihs,nsl,ihh12: they share the reading of the input and, as they
-  // use the same loci, the pass over each chromosome), all single-
-  // population or all cross-population
+  // use the same loci, the pass over each chromosome); single-population
+  // and cross-population statistics may be mixed (ihs,xpehh: one reading,
+  // one pass for each kind)
   std::vector<Stat> stats{Stat::IHS};
   std::vector<std::string> commands; // their names (ehh::statistic_name())
   Stat stat = Stat::IHS;     // the first statistic
@@ -53,7 +54,17 @@ struct Options {
   bool all_loci = false;
   bool quiet = false;
 
-  bool is_xp() const { return ehh::is_xp(stat); } // (all the same kind)
+  // the kinds of statistics of the run
+  bool has_xp() const {
+    for (Stat s : stats) if (ehh::is_xp(s)) return true;
+    return false;
+  }
+  bool has_single() const {
+    for (Stat s : stats) if (!ehh::is_xp(s)) return true;
+    return false;
+  }
+  bool is_xp() const { return !has_single(); }      // only XP statistics
+  bool mixed() const { return has_xp() && has_single(); }
   bool has(Stat s) const {
     for (Stat t : stats) if (t == s) return true;
     return false;

@@ -584,8 +584,18 @@ TEST(options_several_statistics) {
   CHECK_ERROR(parse({"nsl", "--vcf", "x.vcf", "--max-extend", "30",
                      "--max-extend-nsl", "40"}, e),
               "can not be used together");
+  // single-population and XP statistics together: --pops is needed
   CHECK_ERROR(parse({"ihs,xpehh", "--vcf", "x.vcf", "--pmap"}, e),
-              "can not be computed in the same run");
+              "needs two populations: --pops");
+  CHECK_ERROR(parse({"ihs,xpehh", "--vcf", "x.vcf", "--vcf-ref", "y.vcf",
+                     "--pmap"}, e),
+              "--vcf-ref can not be used with single-population");
+  Options mx;
+  CHECK(parse({"nsl,xpnsl,ihs", "--vcf", "x.vcf", "--pops", "p", "--pop",
+               "c", "--pop-a", "a", "--pop-b", "b", "--maf", "0.1", "--pmap"},
+              mx));
+  CHECK(mx.mixed() && mx.has_xp() && mx.has_single() && !mx.is_xp());
+  CHECK_EQ(mx.stats.size(), 3u);
   CHECK_ERROR(parse({"ihs,ihs", "--vcf", "x.vcf", "--pmap"}, e),
               "given twice");
   CHECK_ERROR(parse({"ihs,foo", "--vcf", "x.vcf", "--pmap"}, e),
@@ -619,6 +629,56 @@ TEST(layout_xp_with_pops) {
   CHECK_EQ(s.layout.pops[0].rows.size(), 1u);
   CHECK_EQ(s.layout.row_of_sample[1], -1); // s2 (B) is not analysed
   CHECK_EQ(s.layout.nrow, 2);
+}
+
+// single-population and XP statistics together: the populations of the
+// single-population statistics, then those of the pair; a role slot for the
+// pair
+TEST(layout_and_roles_mixed) {
+  std::string pops = write_file("mixed.txt", "s1\tA\ns2\tA\ns3\tB\ns4\tC\n");
+  std::string path = write_file("mixed.vcf", vcf_header(S4) +
+    // C monomorphic, the pair segregating
+    vcf_row("1", 100, "a", "A", "T", {"0|1", "0|0", "0|0", "0|0"}) +
+    // monomorphic everywhere: not stored
+    vcf_row("1", 200, "b", "A", "T", {"0|0", "0|0", "0|0", "0|0"}) +
+    // C segregating, the pair monomorphic
+    vcf_row("1", 300, "c", "A", "T", {"0|0", "0|0", "0|0", "0|1"}));
+  Setup s;
+  s.opt = ihs_options(path);
+  s.opt.stats = {Stat::IHS, Stat::XPEHH};
+  s.opt.pops_file = pops;
+  s.opt.pops = {"C"};
+  s.opt.pop_a = "A";
+  s.opt.pop_b = "B";
+  s.start();
+  CHECK_EQ(s.layout.pops.size(), 3u);
+  CHECK_EQ(s.layout.pops[0].name, std::string("C"));
+  CHECK_EQ(s.layout.n_single, 1);
+  CHECK_EQ(s.layout.xp_a, 1);
+  CHECK_EQ(s.layout.xp_b, 2);
+  CHECK_EQ(s.layout.n_roles, 4);
+  CHECK_EQ(s.layout.xp_slot, 3);
+  ChromData cd;
+  CHECK(s.reader->next_chromosome(cd));
+  CHECK_EQ(cd.n_sites(), 3u);
+  CHECK_EQ(cd.n_roles, 4);
+  // slots: C, A and B (no role of their own), the pair (which uses the
+  // loci segregating in the two populations together)
+  const std::vector<unsigned char> roles = {0, 0, 0, 1,  0, 0, 0, 0,
+                                            1, 0, 0, 0};
+  CHECK(cd.retained == roles);
+  CHECK(cd.core == roles);
+  CHECK_EQ(cd.ncol, 2u); // site b is used by none
+  CHECK_NEAR(cd.freq(0, 1), 0.25, 1e-12); // A
+  CHECK_NEAR(cd.freq(2, 0), 0.5, 1e-12);  // C
+  // a missing genotype in a population of the pair is an error, as with
+  // only XP statistics
+  Setup m;
+  m.opt = s.opt;
+  m.opt.vcf = write_file("mixed_missing.vcf", vcf_header(S4) +
+    vcf_row("1", 100, "a", "A", "T", {"0|1", "0|0", ".|.", "0|1"}));
+  m.start();
+  CHECK_ERROR(m.reader->next_chromosome(cd), "in population B");
 }
 
 static void check_chrom_equal(const ChromData& a, const ChromData& b) {

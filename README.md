@@ -72,11 +72,15 @@ gensel <statistic> [options]
 with one statistic among `ihs`, `nsl`, `ihh12`, `xpehh` and `xpnsl`, and
 `gensel <statistic> --help` for the options of each.
 
-Several statistics of the same kind (single-population, or
-cross-population) can be computed in one run, given as a comma-separated
+Several statistics can be computed in one run, given as a comma-separated
 list: `gensel ihs,nsl,ihh12` reads the input once, and the statistics share
 the pass over each chromosome (the positional Burrows-Wheeler transform, the
-larger part of the work), so the run is faster than three runs. Each
+larger part of the work), so the run is faster than three runs.
+Single-population and cross-population statistics can be mixed
+(`gensel ihs,nsl,xpehh,xpnsl`, with `--pops`, `--pop-a` and `--pop-b`): the
+input is still read once, with one pass for each kind; the
+single-population statistics use the populations of `--pop` (default: all
+those of `--pops`), and `--maf` applies only to them. Each
 statistic writes the files of its own run (`.tsv` and `.log`), with the same
 results. The options apply to every statistic that takes them, as in a
 combined run of selscan: `--max-extend` is in bp (iHS, iHH12, XP-EHH) and
@@ -105,6 +109,10 @@ gensel ihh12 --vcf chr2.vcf.gz --pmap --out results/chr2
 # iHS, nSL and iHH12 in one run, nSL extended up to 200 loci
 gensel ihs,nsl,ihh12 --vcf chr2.vcf.gz --map chr2.map --pops populations.txt \
   --max-extend-nsl 200 --threads 4 --out results/chr2
+
+# iHS in every population, and XP-EHH of pop1 against pop2, in one run
+gensel ihs,xpehh --vcf chr2.vcf.gz --map chr2.map --pops populations.txt \
+  --pop-a pop1 --pop-b pop2 --threads 4 --out results/chr2
 ```
 
 ### Input
