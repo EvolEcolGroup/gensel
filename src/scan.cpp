@@ -64,15 +64,18 @@ struct OutputSummary {
   std::array<size_t, ehh::n_locus_status> status{}; // loci by status
 };
 
-// One run: one or several statistics (Options::stats), each with its own
-// outputs (one per population, or one for XP) and its own log. The
-// statistics share the reading of the input, and those of one kind
-// (single-population, or XP) the pass over each chromosome (ehh::run_scan()
-// with one ScanParams per statistic): one pass per kind.
+// One run of gensel: one or several statistics, each possibly several
+// times with different parameters (Options::resolved_runs()), each with its
+// own outputs (one per population, or one for XP) and its own log. The
+// runs share the reading of the input, and those that use the same loci
+// the pass over each chromosome (ehh::run_scan() with one ScanParams per
+// run): one pass for each loci set of the single-population runs (maf and
+// keep-low-freq), and one for the XP runs.
 class Analysis {
  public:
-  Analysis(const Options& opt, std::vector<Log>& logs)
-    : opt_(opt), logs_(logs) {}
+  Analysis(const Options& opt, const std::vector<StatRun>& runs,
+           std::vector<Log>& logs)
+    : opt_(opt), runs_(runs), logs_(logs) {}
   void run();
 
  private:
@@ -87,58 +90,78 @@ class Analysis {
     for (Log& l : logs_) l.line(s);
   }
 
-  // what is scanned: a population for the single-population statistics, or
-  // the pair of populations for XP
+  // what is scanned: a population for the single-population statistics
+  // (with the loci of a set), or the pair of populations for XP
   struct Unit {
     bool xp;
     int group;   // the population (single-population statistics)
     int slot;    // its role slot in ChromData
+    size_t pass; // its pass (index in passes_)
   };
-  // an output: statistic stat (index in Options::stats) for unit unit
+  // an output: run stat (index in runs_) for unit unit
   struct Output {
     size_t stat;
     size_t unit;
   };
+  // a pass over each chromosome: the runs with the same loci (a loci set,
+  // or XP), and their kernel parameters
+  struct Pass {
+    bool xp;
+    int set; // the loci set (single-population), or -1
+    std::vector<size_t> runs;
+    std::vector<ehh::ScanParams> params;
+  };
 
   const Options& opt_;
-  std::vector<Log>& logs_;     // one per statistic
+  const std::vector<StatRun>& runs_;
+  std::vector<Log>& logs_;     // one per run
   SampleLayout L_;
   bool phased_ = true;
   ehh::ByteCode code_ = make_byte_code();
   std::vector<Unit> units_;
-  // for each kind (0 single-population, 1 XP): its statistics (indices in
-  // Options::stats) and their kernel parameters
-  std::vector<size_t> kind_stats_[2];
-  std::vector<ehh::ScanParams> kind_params_[2];
-  std::vector<size_t> local_; // position of each statistic in its kind
+  std::vector<Pass> passes_;
+  std::vector<size_t> pass_of_; // the pass of each run
+  std::vector<size_t> local_;   // position of each run in its pass
   std::vector<Output> outs_;
   std::vector<std::unique_ptr<ResultWriter>> writers_; // one per output
   std::vector<OutputSummary> summary_;
 };
 
 void Analysis::set_params() {
-  for (int kind = 0; kind < 2; kind++) {
-    kind_stats_[kind].clear();
-    kind_params_[kind].clear();
-  }
-  local_.assign(opt_.stats.size(), 0);
-  for (size_t s = 0; s < opt_.stats.size(); s++) {
-    const Stat st = opt_.stats[s];
-    const int kind = ehh::is_xp(st) ? 1 : 0;
-    local_[s] = kind_stats_[kind].size();
-    kind_stats_[kind].push_back(s);
-    kind_params_[kind].push_back(
-      ehh::scan_params(st, phased_, opt_.scan_options(st)));
+  passes_.clear();
+  pass_of_.assign(runs_.size(), 0);
+  local_.assign(runs_.size(), 0);
+  for (size_t s = 0; s < runs_.size(); s++) {
+    const StatRun& r = runs_[s];
+    const bool xp = ehh::is_xp(r.stat);
+    size_t p = 0;
+    while (p < passes_.size() &&
+           !(passes_[p].xp == xp && passes_[p].set == r.loci_set)) {
+      p++;
+    }
+    if (p == passes_.size()) passes_.push_back(Pass{xp, r.loci_set, {}, {}});
+    pass_of_[s] = p;
+    local_[s] = passes_[p].runs.size();
+    passes_[p].runs.push_back(s);
+    passes_[p].params.push_back(ehh::scan_params(
+      r.stat, phased_, Options::scan_options(r, opt_.min_chunk)));
   }
 }
 
 void Analysis::open_outputs() {
-  if (opt_.has_single()) {
-    for (int g = 0; g < L_.n_single; g++) units_.push_back(Unit{false, g, g});
+  // the units of each pass: each population (single-population runs, with
+  // the role slots of the pass's loci set), or the pair (XP)
+  for (size_t p = 0; p < passes_.size(); p++) {
+    if (passes_[p].xp) {
+      units_.push_back(Unit{true, -1, L_.xp_slot, p});
+    } else {
+      for (int g = 0; g < L_.n_single; g++) {
+        units_.push_back(Unit{false, g, L_.single_slot(passes_[p].set, g), p});
+      }
+    }
   }
-  if (opt_.has_xp()) units_.push_back(Unit{true, -1, L_.xp_slot});
-  for (size_t s = 0; s < opt_.stats.size(); s++) {
-    const Stat st = opt_.stats[s];
+  for (size_t s = 0; s < runs_.size(); s++) {
+    const Stat st = runs_[s].stat;
     // the columns of tidygensel's tibbles, in the same order
     std::vector<std::string> columns = {"name", "chromosome", "position"};
     for (const std::string& c : ehh::freq_columns(st)) {
@@ -150,10 +173,10 @@ void Analysis::open_outputs() {
     columns.push_back(ehh::std_column(st));
     columns.push_back("status");
     for (size_t u = 0; u < units_.size(); u++) {
-      if (units_[u].xp != ehh::is_xp(st)) continue;
+      if (units_[u].pass != pass_of_[s]) continue;
       const std::string pop = units_[u].xp ? "" : L_.pops[units_[u].group].name;
-      std::string path = opt_.out + (pop.empty() ? "" : "." + pop) + "." +
-                         opt_.commands[s] + ".tsv";
+      std::string path = runs_[s].prefix + (pop.empty() ? "" : "." + pop) +
+                         "." + runs_[s].name + ".tsv";
       writers_.emplace_back(new ResultWriter(path, columns));
       outs_.push_back(Output{s, u});
     }
@@ -167,24 +190,22 @@ void Analysis::scan_chromosome(ChromData& cd) {
   const size_t n_units = units_.size();
 
   // for each unit: the row of each site in its task (-1 if not used), the
-  // cores, and the outputs of the kernel for each statistic of its kind
+  // cores, and the outputs of the kernel for each run of its pass
   std::vector<std::vector<int>> site_row(n_units);
   std::vector<std::vector<unsigned char>> core(n_units);
   std::vector<size_t> n_loci(n_units, 0);
   std::vector<std::vector<std::vector<double>>> out(n_units);
   std::vector<std::vector<std::vector<int>>> status(n_units);
   ehh::GenotypeMatrix gm{cd.geno.data(), cd.nrow, cd.ncol};
-  for (int kind = 0; kind < 2; kind++) {
-    const std::vector<ehh::ScanParams>& ps = kind_params_[kind];
-    if (ps.empty()) continue;
+  for (size_t p = 0; p < passes_.size(); p++) {
+    const std::vector<ehh::ScanParams>& ps = passes_[p].params;
     const size_t n_stat = ps.size();
-    // one task per population (single-population statistics), or one task
-    // for the pair of populations (XP), with the outputs of every statistic
-    // of the kind
+    // one task per population (single-population runs), or one task for the
+    // pair of populations (XP), with the outputs of every run of the pass
     std::vector<ehh::MultiScanTask> tasks;
     for (size_t u = 0; u < n_units; u++) {
       const Unit& un = units_[u];
-      if (un.xp != (kind == 1)) continue;
+      if (un.pass != p) continue;
       ehh::MultiScanTask t{};
       if (un.xp) {
         const int pair[2] = {L_.xp_a, L_.xp_b};
@@ -256,10 +277,9 @@ void Analysis::scan_chromosome(ChromData& cd) {
     const size_t s = outs_[w].stat;
     const size_t u = outs_[w].unit;
     const Unit& un = units_[u];
-    const Stat stat = opt_.stats[s];
+    const Stat stat = runs_[s].stat;
     const size_t j = local_[s];
-    const int vpd =
-      ehh::values_per_direction(kind_params_[un.xp ? 1 : 0][j]);
+    const int vpd = ehh::values_per_direction(passes_[un.pass].params[j]);
     const size_t n_values = ehh::n_value_columns(stat, phased_);
     std::vector<double> values_(n_values), down(vpd), up(vpd);
     std::string row_;
@@ -342,14 +362,22 @@ void Analysis::run() {
   }
   L_ = make_layout(opt_, vcf.samples(), ref ? &ref->samples() : nullptr);
 
-  for (size_t s = 0; s < opt_.stats.size(); s++) {
-    std::string st = "statistic: " + stat_name(opt_.stats[s]);
-    if (opt_.stats.size() > 1) {
+  // (the name of a run, if it is not that of its statistic)
+  auto run_label = [&](size_t t) {
+    std::string l = stat_name(runs_[t].stat);
+    if (runs_[t].prefix != opt_.out) {
+      l += " " + runs_[t].prefix.substr(opt_.out.size() + 1);
+    }
+    if (runs_[t].name != runs_[t].command) l += " " + runs_[t].name;
+    return l;
+  };
+  for (size_t s = 0; s < runs_.size(); s++) {
+    std::string st = "statistic: " + run_label(s);
+    if (runs_.size() > 1) {
       // (the others of the run)
       std::string others;
-      for (size_t t = 0; t < opt_.stats.size(); t++) {
-        if (t != s) others += (others.empty() ? "" : ", ") +
-                              stat_name(opt_.stats[t]);
+      for (size_t t = 0; t < runs_.size(); t++) {
+        if (t != s) others += (others.empty() ? "" : ", ") + run_label(t);
       }
       st += " (computed with " + others + ")";
     }
@@ -373,10 +401,10 @@ void Analysis::run() {
                 std::to_string(L_.n_pops_absent) + " (e.g." + ex + ")");
     }
   }
-  // the populations of each statistic, in its log
-  for (size_t s = 0; s < opt_.stats.size(); s++) {
+  // the populations of each run, in its log
+  for (size_t s = 0; s < runs_.size(); s++) {
     Log& lg = logs_[s];
-    if (ehh::is_xp(opt_.stats[s])) {
+    if (ehh::is_xp(runs_[s].stat)) {
       const Population& a = L_.pops[L_.xp_a];
       const Population& b = L_.pops[L_.xp_b];
       lg.line("  population A: " + a.name + " (" +
@@ -402,10 +430,10 @@ void Analysis::run() {
                 std::to_string(map.size()) + " sites)");
     }
   }
-  for (size_t s = 0; s < opt_.stats.size(); s++) {
-    if (!Options::uses_map(opt_.stats[s])) {
+  for (size_t s = 0; s < runs_.size(); s++) {
+    if (!Options::uses_map(runs_[s].stat)) {
       logs_[s].line("  distances: one unit per locus (" +
-                    stat_name(opt_.stats[s]) + ")");
+                    stat_name(runs_[s].stat) + ")");
     }
   }
 
@@ -475,25 +503,25 @@ void Analysis::run() {
 
   line("");
   line("parameters:");
-  for (size_t s = 0; s < opt_.stats.size(); s++) {
-    const Stat st = opt_.stats[s];
+  for (size_t s = 0; s < runs_.size(); s++) {
+    const StatRun& r = runs_[s];
+    const Stat st = r.stat;
     Log& lg = logs_[s];
     if (!ehh::is_xp(st)) {
-      lg.line("  maf: " + format_double(opt_.maf));
-      lg.line("  keep-low-freq: " + yes_no(opt_.keep_low_freq));
+      lg.line("  maf: " + format_double(r.maf));
+      lg.line("  keep-low-freq: " + yes_no(r.keep_low_freq));
     }
     if (st != Stat::NSL) {
-      lg.line("  cutoff: " + format_double(opt_.cutoff));
+      lg.line("  cutoff: " + format_double(r.cutoff));
     }
     // (in loci for the statistics without distances, nSL and XP-nSL)
     const bool bp = Options::uses_map(st);
-    lg.line("  max-extend: " +
-            format_double(bp ? opt_.max_extend : opt_.max_extend_nsl) +
+    lg.line("  max-extend: " + format_double(r.max_extend) +
             (bp ? " bp" : " loci"));
-    lg.line("  gap-scale: " + format_double(opt_.gap_scale));
-    lg.line("  max-gap: " + format_double(opt_.max_gap));
-    lg.line("  trunc-ok: " + yes_no(opt_.trunc_ok));
-    if (st != Stat::IHH12) lg.line("  alt: " + yes_no(opt_.alt));
+    lg.line("  gap-scale: " + format_double(r.gap_scale));
+    lg.line("  max-gap: " + format_double(r.max_gap));
+    lg.line("  trunc-ok: " + yes_no(r.trunc_ok));
+    if (st != Stat::IHH12) lg.line("  alt: " + yes_no(r.alt));
     if (ehh::standardised_in_bins(st)) {
       lg.line("  bins: " + std::to_string(opt_.bins));
     } else {
@@ -533,7 +561,7 @@ void Analysis::run() {
     for (size_t o = 0; o < n_w; o++) {
       try {
         const bool by_freq =
-          ehh::standardised_in_bins(opt_.stats[outs_[o].stat]);
+          ehh::standardised_in_bins(runs_[outs_[o].stat].stat);
         writers_[o]->finish(by_freq, opt_.bins, opt_.min_bin_size);
       } catch (...) {
 #ifdef _OPENMP
@@ -579,14 +607,15 @@ void Analysis::run() {
 } // namespace
 
 void run_analysis(const Options& opt) {
-  // one log per statistic, <out>.<statistic>.log
-  std::vector<Log> logs(opt.stats.size());
+  // one log per run, <prefix>.<name>.log
+  const std::vector<StatRun> runs = opt.resolved_runs();
+  std::vector<Log> logs(runs.size());
   std::vector<std::string> log_paths;
-  for (const std::string& c : opt.commands) {
-    log_paths.push_back(opt.out + "." + c + ".log");
+  for (const StatRun& r : runs) {
+    log_paths.push_back(r.prefix + "." + r.name + ".log");
   }
   try {
-    Analysis a(opt, logs);
+    Analysis a(opt, runs, logs);
     a.run();
   } catch (const std::exception& e) {
     for (size_t s = 0; s < logs.size(); s++) {

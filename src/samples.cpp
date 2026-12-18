@@ -83,6 +83,16 @@ void set_roles(const Options& opt, SampleLayout& L) {
   } else if (opt.has_xp()) {
     L.xp_slot = 0;
   }
+  L.slot_group.clear();
+  for (int g = 0; g < G; g++) L.slot_group.push_back(g);
+  if (opt.mixed()) L.slot_group.push_back(-1);
+  // the slots of the other loci sets
+  L.n_sets = static_cast<int>(opt.loci_sets().size());
+  L.set_base = L.n_roles;
+  for (int k = 1; k < L.n_sets; k++) {
+    for (int g = 0; g < L.n_single; g++) L.slot_group.push_back(g);
+  }
+  if (L.n_sets > 1) L.n_roles += (L.n_sets - 1) * L.n_single;
 }
 
 } // namespace

@@ -597,7 +597,7 @@ TEST(options_several_statistics) {
   CHECK(mx.mixed() && mx.has_xp() && mx.has_single() && !mx.is_xp());
   CHECK_EQ(mx.stats.size(), 3u);
   CHECK_ERROR(parse({"ihs,ihs", "--vcf", "x.vcf", "--pmap"}, e),
-              "given twice");
+              "two statistics of the list are named 'ihs'");
   CHECK_ERROR(parse({"ihs,foo", "--vcf", "x.vcf", "--pmap"}, e),
               "unknown statistic 'foo'");
   CHECK_ERROR(parse({"ihs,ihh12", "--vcf", "x.vcf", "--pmap", "--unphased"},
@@ -611,6 +611,102 @@ TEST(options_several_statistics) {
   CHECK(parse({"nsl,ihh12", "--vcf", "x.vcf", "--pmap", "--alt"}, a));
   CHECK(ehh::scan_params(Stat::NSL, true, a.scan_options(Stat::NSL)).alt);
   CHECK(!ehh::scan_params(Stat::IHH12, true, a.scan_options(Stat::IHH12)).alt);
+}
+
+// a statistic several times with different parameters: options of the
+// items of the list (ihs:maf=0.01) and --multi-param files
+TEST(options_parameter_sets) {
+  Options o;
+  CHECK(parse({"ihs,ihs:maf=0.01:cutoff=0.1,nsl:max-extend=200:alt,"
+               "ihs:keep-low-freq:name=ihs_k",
+               "--vcf", "x.vcf", "--pmap", "--maf", "0.1", "--out", "r"}, o));
+  CHECK_EQ(o.runs.size(), 4u);
+  CHECK_EQ(o.stats.size(), 4u);
+  const std::vector<StatRun>& r = o.runs;
+  CHECK_EQ(r[0].name, std::string("ihs"));
+  CHECK_EQ(r[1].name, std::string("ihs_maf0.01_cutoff0.1"));
+  CHECK_EQ(r[2].name, std::string("nsl_max-extend200_alt"));
+  CHECK_EQ(r[3].name, std::string("ihs_k"));
+  CHECK_EQ(r[1].prefix, std::string("r"));
+  // the options of an item override those of the command line
+  CHECK_NEAR(r[0].maf, 0.1, 0);
+  CHECK_NEAR(r[1].maf, 0.01, 0);
+  CHECK_NEAR(r[1].cutoff, 0.1, 0);
+  CHECK_NEAR(r[0].cutoff, 0.05, 0);
+  CHECK_NEAR(r[2].max_extend, 200, 0);  // in loci for nSL
+  CHECK_NEAR(r[0].max_extend, 1e6, 0);
+  CHECK(r[2].alt && !r[0].alt && r[3].keep_low_freq);
+  // loci sets: (0.1, no) for ihs and nsl, (0.01, no), (0.1, yes)
+  std::vector<LociSet> sets = o.loci_sets();
+  CHECK_EQ(sets.size(), 3u);
+  std::vector<StatRun> rr = o.resolved_runs();
+  CHECK(rr[0].loci_set == 0 && rr[1].loci_set == 1 && rr[2].loci_set == 0 &&
+        rr[3].loci_set == 2);
+  Options e;
+  CHECK_ERROR(parse({"ihs:foo=1", "--vcf", "x.vcf", "--pmap"}, e),
+              "unknown option 'foo'");
+  CHECK_ERROR(parse({"xpehh:maf=0.1", "--vcf", "x.vcf", "--pops", "p",
+                     "--pmap"}, e),
+              "option maf does not apply to xpehh");
+  CHECK_ERROR(parse({"nsl:cutoff=0.1", "--vcf", "x.vcf"}, e),
+              "option cutoff does not apply to nsl");
+  CHECK_ERROR(parse({"ihs:maf", "--vcf", "x.vcf", "--pmap"}, e),
+              "option maf needs a value");
+  CHECK_ERROR(parse({"ihs:maf=0.6", "--vcf", "x.vcf", "--pmap"}, e),
+              "in 'ihs:maf=0.6': maf should be >= 0 and < 0.5");
+  CHECK_ERROR(parse({"ihs:alt=maybe", "--vcf", "x.vcf", "--pmap"}, e),
+              "alt should be yes or no");
+  CHECK_ERROR(parse({"ihs:name=a/b", "--vcf", "x.vcf", "--pmap"}, e),
+              "invalid name 'a/b'");
+  CHECK_ERROR(parse({"ihs:maf=0.1:maf=0.2", "--vcf", "x.vcf", "--pmap"}, e),
+              "option maf given twice");
+  CHECK_ERROR(parse({"ihs:maf=0.1,ihs:maf=0.1", "--vcf", "x.vcf", "--pmap"},
+                    e),
+              "named 'ihs_maf0.1'");
+
+  // --multi-param (selscan's format): the list for each set, outputs
+  // <out>.pconfig<i>; the options of an item override those of the set
+  std::string mp = write_file("mp.json",
+    "{\"params\": [ {\"maf\": 0.01, \"cutoff\": 0.1},\n"
+    "  {\"max-extend\": 500000, \"max-extend-nsl\": 50},\n  {} ]}\n");
+  Options m;
+  CHECK(parse({"ihs,nsl:maf=0.2", "--vcf", "x.vcf", "--pmap", "--out", "r",
+               "--multi-param", mp}, m));
+  CHECK_EQ(m.runs.size(), 6u);
+  CHECK_EQ(m.runs[0].prefix, std::string("r.pconfig0"));
+  CHECK_EQ(m.runs[5].prefix, std::string("r.pconfig2"));
+  CHECK_EQ(m.runs[1].name, std::string("nsl_maf0.2"));
+  CHECK_NEAR(m.runs[0].maf, 0.01, 0);
+  CHECK_NEAR(m.runs[0].cutoff, 0.1, 0);
+  CHECK_NEAR(m.runs[1].maf, 0.2, 0);    // the item's
+  CHECK_NEAR(m.runs[2].max_extend, 5e5, 0);
+  CHECK_NEAR(m.runs[3].max_extend, 50, 0);
+  CHECK_NEAR(m.runs[4].maf, 0.05, 0);   // the default
+  CHECK_EQ(m.loci_sets().size(), 3u);   // 0.01, 0.2, 0.05
+  // in a run of only nSL, max-extend is in loci
+  std::string mp2 = write_file("mp2.json",
+                               "{\"params\": [{\"max-extend\": 30}]}");
+  Options n;
+  CHECK(parse({"nsl", "--vcf", "x.vcf", "--multi-param", mp2}, n));
+  CHECK_NEAR(n.runs[0].max_extend, 30, 0);
+  // errors (as selscan's)
+  auto bad = [&](const std::string& text, const std::string& msg) {
+    std::string f = write_file("mp_bad.json", text);
+    CHECK_ERROR(parse({"ihs", "--vcf", "x.vcf", "--pmap", "--multi-param",
+                       f}, e), msg);
+  };
+  bad("{\"params\": []}", "non-empty \"params\" array");
+  bad("[1, 2]", "non-empty \"params\" array");
+  bad("{\"params\": [{\"maf\": 0.1,}]}", "expected a key");
+  bad("{\"params\": [{\"gap\": 1}]}", "unknown key \"gap\"");
+  bad("{\"params\": [{\"maf\": \"x\"}]}", "\"maf\" must be a number");
+  bad("{\"params\": [{\"max-extend\": 1.5}]}",
+      "\"max-extend\" must be an integer");
+  bad("{\"params\": [{\"maf\": 0.7}]}", "params[0]: maf should be");
+  bad("{\"params\": [3]}", "params[0] is not an object");
+  CHECK_ERROR(parse({"ihs", "--vcf", "x.vcf", "--pmap", "--multi-param",
+                     tmp_path("no_such.json")}, e),
+              "could not open --multi-param file");
 }
 
 TEST(layout_xp_with_pops) {

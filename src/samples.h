@@ -33,8 +33,20 @@ struct SampleLayout {
   // (the single-population role, or, with only XP statistics, the role of
   // the pair in both), plus, with both kinds of statistics, a slot for the
   // role of the pair (xp_slot = pops.size())
+  // With several loci sets (Options::loci_sets(): single-population runs
+  // with different maf or keep-low-freq), the slots above are those of
+  // the first set, and the slots of the other sets follow, one per
+  // single-population group (single_slot()).
   int n_roles = 0;
   int xp_slot = -1;            // slot of the pair's role, or -1
+  int n_sets = 0;              // loci sets of the single-population runs
+  int set_base = 0;            // first slot of the second loci set
+  // the group of each slot (-1: the XP pair, in its own slot)
+  std::vector<int> slot_group;
+  // the slot of group g (< n_single) for loci set k
+  int single_slot(int k, int g) const {
+    return k == 0 ? g : set_base + (k - 1) * n_single + g;
+  }
   // for the log
   size_t n_vcf_samples = 0, n_vcf_ref_samples = 0;
   size_t n_not_in_pops = 0;    // samples of the VCF not listed in --pops

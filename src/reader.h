@@ -138,6 +138,8 @@ class InputReader {
   // the statistic whose roles are computed (ehh::locus_role(): the same for
   // all statistics of a kind), for each kind
   Stat single_stat_ = Stat::IHS, xp_stat_ = Stat::XPEHH;
+  // the loci sets of the single-population runs (Options::loci_sets())
+  std::vector<LociSet> sets_;
   // consecutive_rows() of the samples of each file, and the runs of rows of
   // each group (computed once)
   int first_row_a_ = -1, first_row_b_ = -1;

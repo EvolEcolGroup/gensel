@@ -1,10 +1,13 @@
 #include "options.h"
 
+#include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <set>
+#include <sstream>
 
 #include "util.h"
 
@@ -21,17 +24,79 @@
 
 namespace gensel {
 
-ehh::ScanOptions Options::scan_options(Stat s) const {
+ehh::ScanOptions Options::scan_options(const StatRun& r, int min_chunk) {
   ehh::ScanOptions o;
-  o.maf = maf;
-  o.cutoff = cutoff;
-  o.max_extend = uses_map(s) ? max_extend : max_extend_nsl;
-  o.gap_scale = gap_scale;
-  o.max_gap = max_gap;
-  o.trunc_ok = trunc_ok;
-  o.alt = alt;
+  o.maf = r.maf;
+  o.cutoff = r.cutoff;
+  o.max_extend = r.max_extend;
+  o.gap_scale = r.gap_scale;
+  o.max_gap = r.max_gap;
+  o.trunc_ok = r.trunc_ok;
+  o.alt = r.alt;
   o.min_chunk = min_chunk;
   return o;
+}
+
+namespace {
+
+// the loci set of each single-population run (in order of first use)
+std::vector<LociSet> assign_loci_sets(std::vector<StatRun>& runs) {
+  std::vector<LociSet> sets;
+  for (StatRun& r : runs) {
+    r.loci_set = -1;
+    if (ehh::is_xp(r.stat)) continue;
+    for (size_t k = 0; k < sets.size(); k++) {
+      if (sets[k].maf == r.maf && sets[k].keep_low_freq == r.keep_low_freq) {
+        r.loci_set = static_cast<int>(k);
+      }
+    }
+    if (r.loci_set < 0) {
+      r.loci_set = static_cast<int>(sets.size());
+      sets.push_back(LociSet{r.maf, r.keep_low_freq});
+    }
+  }
+  return sets;
+}
+
+} // namespace
+
+std::vector<StatRun> Options::resolved_runs() const {
+  std::vector<StatRun> rs = runs;
+  if (rs.empty()) {
+    // one run of each statistic, with the options of the run
+    for (size_t k = 0; k < stats.size(); k++) {
+      StatRun r;
+      r.stat = stats[k];
+      r.command = k < commands.size() ? commands[k]
+                                      : ehh::statistic_name(stats[k]);
+      r.name = r.command;
+      r.prefix = out;
+      r.maf = maf;
+      r.cutoff = cutoff;
+      r.max_extend = uses_map(r.stat) ? max_extend : max_extend_nsl;
+      r.gap_scale = gap_scale;
+      r.max_gap = max_gap;
+      r.keep_low_freq = keep_low_freq;
+      r.trunc_ok = trunc_ok;
+      r.alt = alt;
+      rs.push_back(r);
+    }
+  }
+  assign_loci_sets(rs);
+  return rs;
+}
+
+ehh::ScanOptions Options::scan_options(Stat s) const {
+  for (const StatRun& r : resolved_runs()) {
+    if (r.stat == s) return scan_options(r, min_chunk);
+  }
+  throw Error(std::string("internal error: no run of ") +
+              ehh::statistic_name(s));
+}
+
+std::vector<LociSet> Options::loci_sets() const {
+  std::vector<StatRun> rs = resolved_runs();
+  return assign_loci_sets(rs);
 }
 
 std::string version_string() {
@@ -90,6 +155,7 @@ const OptionSpec option_specs[] = {
   {"--out", true, S_ALL},
   {"--all-loci", false, S_ALL},
   {"--quiet", false, S_ALL},
+  {"--multi-param", true, S_ALL},
 };
 
 unsigned stat_bit(Stat s) {
@@ -119,6 +185,17 @@ const char* main_usage =
   "once: give them as a comma-separated list, e.g. 'gensel ihs,nsl,ihh12'\n"
   "or 'gensel ihs,nsl,xpehh' (single-population and cross-population\n"
   "statistics together need --pops, with --pop-a and --pop-b).\n"
+  "\n"
+  "A statistic of the list can have options of its own, after ':', which\n"
+  "override those of the command line: maf, keep-low-freq, cutoff,\n"
+  "max-extend (in bp, or in loci for nsl and xpnsl), gap-scale, max-gap,\n"
+  "trunc-ok, alt (yes or no; alone: yes) and name (in the names of its\n"
+  "files; default: the statistic and its options), e.g.\n"
+  "  gensel ihs,ihs:maf=0.01,nsl:max-extend=200 ...\n"
+  "writes <out>.<pop>.ihs.tsv, <out>.<pop>.ihs_maf0.01.tsv and\n"
+  "<out>.<pop>.nsl_max-extend200.tsv. --multi-param <file> runs the whole\n"
+  "list for each set of parameters of a JSON file, in selscan's format\n"
+  "(outputs <out>.pconfig0.*, <out>.pconfig1.*, ...).\n"
   "\n"
   "Run 'gensel <statistic> --help' for the options of each statistic.\n"
   "Other options: --help, --version.\n";
@@ -238,6 +315,13 @@ std::string command_usage(Stat s, const std::string& cmd) {
        "                        (default: only loci with a score)\n"
        "  --quiet               do not report progress on the standard "
        "error\n"
+       "  --multi-param <file>  run the statistics for each set of "
+       "parameters of a JSON\n"
+       "                        file (selscan's format: {\"params\": "
+       "[{\"maf\": 0.01}, ...]},\n"
+       "                        keys maf, cutoff, max-extend, "
+       "max-extend-nsl); outputs\n"
+       "                        <out>.pconfig<i>.*, one for each set\n"
        "\nAdvanced:\n"
        "  --min-chunk <n>       minimum number of loci of a parallel chunk "
        "[2000]\n";
@@ -262,6 +346,337 @@ int to_whole(const std::string& name, const std::string& v, int lower,
   return static_cast<int>(x);
 }
 
+// --- a --multi-param file (selscan's format) ---------------------------
+//
+// {"params": [{"maf": 0.01, "cutoff": 0.05, "max-extend": 1000000,
+//              "max-extend-nsl": 100}, ...]}: an object with a non-empty
+// array "params" of objects whose keys are maf, cutoff (numbers),
+// max-extend and max-extend-nsl (integers), all optional; any other key is
+// an error (as in selscan 3.1.0). A small reader of JSON: objects, arrays,
+// numbers, strings, true, false and null.
+
+struct JsonValue {
+  enum Kind { NUL, BOOL, NUMBER, STRING, ARRAY, OBJECT } kind = NUL;
+  double number = 0;
+  bool integer = false; // a number written without fraction or exponent
+  bool boolean = false;
+  std::string string;
+  std::vector<JsonValue> items;                              // ARRAY
+  std::vector<std::pair<std::string, JsonValue>> members;    // OBJECT
+};
+
+class JsonReader {
+ public:
+  JsonReader(const std::string& text, const std::string& file)
+    : t_(text), file_(file) {}
+  JsonValue document() {
+    JsonValue v = value();
+    space();
+    if (i_ != t_.size()) fail("unexpected text after the JSON value");
+    return v;
+  }
+
+ private:
+  [[noreturn]] void fail(const std::string& what) {
+    // the line of the error
+    size_t line = 1;
+    for (size_t k = 0; k < i_ && k < t_.size(); k++) line += t_[k] == '\n';
+    throw Error("could not read --multi-param file " + file_ + ": " + what +
+                " (line " + std::to_string(line) + ")");
+  }
+  void space() {
+    while (i_ < t_.size() && std::isspace(static_cast<unsigned char>(t_[i_]))) {
+      i_++;
+    }
+  }
+  bool word(const char* w) {
+    size_t n = std::char_traits<char>::length(w);
+    if (t_.compare(i_, n, w) == 0) {
+      i_ += n;
+      return true;
+    }
+    return false;
+  }
+  std::string string_value() {
+    // (at the opening quote)
+    i_++;
+    std::string out;
+    while (i_ < t_.size() && t_[i_] != '"') {
+      char c = t_[i_++];
+      if (c == '\\') {
+        if (i_ >= t_.size()) break;
+        char e = t_[i_++];
+        switch (e) {
+        case '"': case '\\': case '/': out += e; break;
+        case 'b': out += '\b'; break;
+        case 'f': out += '\f'; break;
+        case 'n': out += '\n'; break;
+        case 'r': out += '\r'; break;
+        case 't': out += '\t'; break;
+        default: fail("unsupported escape in a string");
+        }
+      } else {
+        out += c;
+      }
+    }
+    if (i_ >= t_.size()) fail("unterminated string");
+    i_++;
+    return out;
+  }
+  JsonValue value() {
+    space();
+    if (i_ >= t_.size()) fail("unexpected end of the file");
+    JsonValue v;
+    char c = t_[i_];
+    if (c == '{') {
+      v.kind = JsonValue::OBJECT;
+      i_++;
+      space();
+      if (i_ < t_.size() && t_[i_] == '}') {
+        i_++;
+        return v;
+      }
+      while (true) {
+        space();
+        if (i_ >= t_.size() || t_[i_] != '"') fail("expected a key");
+        std::string key = string_value();
+        space();
+        if (i_ >= t_.size() || t_[i_] != ':') fail("expected ':'");
+        i_++;
+        v.members.emplace_back(key, value());
+        space();
+        if (i_ < t_.size() && t_[i_] == ',') {
+          i_++;
+          continue;
+        }
+        if (i_ < t_.size() && t_[i_] == '}') {
+          i_++;
+          return v;
+        }
+        fail("expected ',' or '}'");
+      }
+    }
+    if (c == '[') {
+      v.kind = JsonValue::ARRAY;
+      i_++;
+      space();
+      if (i_ < t_.size() && t_[i_] == ']') {
+        i_++;
+        return v;
+      }
+      while (true) {
+        v.items.push_back(value());
+        space();
+        if (i_ < t_.size() && t_[i_] == ',') {
+          i_++;
+          continue;
+        }
+        if (i_ < t_.size() && t_[i_] == ']') {
+          i_++;
+          return v;
+        }
+        fail("expected ',' or ']'");
+      }
+    }
+    if (c == '"') {
+      v.kind = JsonValue::STRING;
+      v.string = string_value();
+      return v;
+    }
+    if (word("true")) {
+      v.kind = JsonValue::BOOL;
+      v.boolean = true;
+      return v;
+    }
+    if (word("false")) {
+      v.kind = JsonValue::BOOL;
+      return v;
+    }
+    if (word("null")) return v;
+    // a number
+    size_t b = i_;
+    if (i_ < t_.size() && t_[i_] == '-') i_++;
+    bool integer = true;
+    while (i_ < t_.size()) {
+      char d = t_[i_];
+      if (std::isdigit(static_cast<unsigned char>(d))) {
+        i_++;
+      } else if (d == '.' || d == 'e' || d == 'E' || d == '+' ||
+                 (d == '-' && i_ > b)) {
+        integer = false;
+        i_++;
+      } else {
+        break;
+      }
+    }
+    if (i_ == b || !parse_double(std::string_view(t_).substr(b, i_ - b),
+                                 v.number)) {
+      fail("invalid value");
+    }
+    v.kind = JsonValue::NUMBER;
+    v.integer = integer;
+    return v;
+  }
+
+  const std::string& t_;
+  const std::string& file_;
+  size_t i_ = 0;
+};
+
+// a set of parameters of a --multi-param file (the keys given)
+struct ParamSet {
+  bool has_maf = false, has_cutoff = false, has_ext = false,
+       has_ext_nsl = false;
+  double maf = 0, cutoff = 0, ext = 0, ext_nsl = 0;
+};
+
+std::vector<ParamSet> read_multi_param(const std::string& file) {
+  std::ifstream in(file, std::ios::binary);
+  if (!in) throw Error("could not open --multi-param file " + file);
+  std::stringstream ss;
+  ss << in.rdbuf();
+  const std::string text = ss.str();
+  JsonValue doc = JsonReader(text, file).document();
+  const JsonValue* params = nullptr;
+  if (doc.kind == JsonValue::OBJECT) {
+    for (const auto& m : doc.members) {
+      if (m.first == "params") params = &m.second;
+    }
+  }
+  if (params == nullptr || params->kind != JsonValue::ARRAY ||
+      params->items.empty()) {
+    throw Error("--multi-param file " + file + " must be an object with a "
+                "non-empty \"params\" array");
+  }
+  std::vector<ParamSet> sets;
+  for (size_t i = 0; i < params->items.size(); i++) {
+    const JsonValue& p = params->items[i];
+    const std::string where = file + " params[" + std::to_string(i) + "]";
+    if (p.kind != JsonValue::OBJECT) throw Error(where + " is not an object");
+    ParamSet ps;
+    for (const auto& m : p.members) {
+      const std::string& key = m.first;
+      const JsonValue& v = m.second;
+      if (key == "maf" || key == "cutoff") {
+        if (v.kind != JsonValue::NUMBER) {
+          throw Error(where + ": \"" + key + "\" must be a number");
+        }
+        if (key == "maf") {
+          ps.has_maf = true;
+          ps.maf = v.number;
+        } else {
+          ps.has_cutoff = true;
+          ps.cutoff = v.number;
+        }
+      } else if (key == "max-extend" || key == "max-extend-nsl") {
+        if (v.kind != JsonValue::NUMBER || !v.integer) {
+          throw Error(where + ": \"" + key + "\" must be an integer");
+        }
+        if (key == "max-extend") {
+          ps.has_ext = true;
+          ps.ext = v.number;
+        } else {
+          ps.has_ext_nsl = true;
+          ps.ext_nsl = v.number;
+        }
+      } else {
+        throw Error(where + ": unknown key \"" + key + "\" (allowed: maf, "
+                    "cutoff, max-extend, max-extend-nsl)");
+      }
+    }
+    sets.push_back(ps);
+  }
+  return sets;
+}
+
+// --- options of one statistic of the list (ihs:maf=0.01:cutoff=0.1) ------
+
+struct ItemOption {
+  const char* key;
+  bool is_flag;    // yes/no (given alone: yes)
+  unsigned stats;  // the statistics it applies to
+};
+
+const ItemOption item_options[] = {
+  {"maf", false, S_SINGLE},
+  {"keep-low-freq", true, S_SINGLE},
+  {"cutoff", false, S_IHS | S_IHH12 | S_XP},
+  {"max-extend", false, S_ALL},
+  {"gap-scale", false, S_ALL},
+  {"max-gap", false, S_ALL},
+  {"trunc-ok", true, S_ALL},
+  {"alt", true, S_IHS | S_NSL | S_XP},
+  {"name", false, S_ALL},
+};
+
+// an item of the list: a statistic and its own options
+struct ListItem {
+  Stat stat;
+  std::string text;     // as given
+  std::string command;
+  std::string name;
+  std::vector<std::pair<std::string, std::string>> options; // key, value
+};
+
+bool flag_value(const std::string& item, const std::string& key,
+                const std::string& v) {
+  if (v.empty() || v == "yes" || v == "true" || v == "1") return true;
+  if (v == "no" || v == "false" || v == "0") return false;
+  throw Error("in '" + item + "': " + key + " should be yes or no");
+}
+
+bool valid_name(const std::string& n) {
+  if (n.empty() || n == "." || n == "..") return false;
+  for (char c : n) {
+    if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' ||
+          c == '-' || c == '.')) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// apply the options of an item to a run
+void apply_item(const ListItem& it, StatRun& r) {
+  for (const auto& kv : it.options) {
+    const std::string& k = kv.first;
+    const std::string& v = kv.second;
+    const std::string label = "in '" + it.text + "': " + k;
+    if (k == "maf") {
+      r.maf = to_number(label, v);
+    } else if (k == "cutoff") {
+      r.cutoff = to_number(label, v);
+    } else if (k == "max-extend") {
+      r.max_extend = to_number(label, v);
+    } else if (k == "gap-scale") {
+      r.gap_scale = to_number(label, v);
+    } else if (k == "max-gap") {
+      r.max_gap = to_number(label, v);
+    } else if (k == "keep-low-freq") {
+      r.keep_low_freq = flag_value(it.text, k, v);
+    } else if (k == "trunc-ok") {
+      r.trunc_ok = flag_value(it.text, k, v);
+    } else if (k == "alt") {
+      r.alt = flag_value(it.text, k, v);
+    }
+  }
+}
+
+// the checks of tidygensel on the parameters of a run
+void check_run(const StatRun& r, const std::string& where) {
+  if (!(r.maf >= 0 && r.maf < 0.5)) {
+    throw Error(where + "maf should be >= 0 and < 0.5");
+  }
+  if (!(r.cutoff >= 0 && r.cutoff <= 1)) {
+    throw Error(where + "cutoff should be between 0 and 1");
+  }
+  if (!(r.gap_scale >= 1)) throw Error(where + "gap-scale should be >= 1");
+  if (!(r.max_gap >= 1)) throw Error(where + "max-gap should be >= 1");
+  if (std::isnan(r.max_extend)) {
+    throw Error(where + "max-extend should be a number");
+  }
+}
+
 } // namespace
 
 bool parse_options(int argc, char** argv, Options& opt) {
@@ -282,19 +697,82 @@ bool parse_options(int argc, char** argv, Options& opt) {
     std::cout << version_string() << "\n";
     return false;
   }
-  // one statistic, or several separated by commas
+  // one statistic, or several separated by commas, each possibly with
+  // options of its own (ihs:maf=0.01:name=ihs_rare)
   opt.stats.clear();
   unsigned bit = 0;
-  for (const std::string& c : split_char(cmd, ',')) {
-    Stat s;
-    if (!ehh::statistic_from_name(c, &s)) {
+  std::vector<ListItem> items;
+  for (const std::string& text : split_char(cmd, ',')) {
+    std::vector<std::string> parts = split_char(text, ':');
+    ListItem it;
+    it.text = text;
+    it.command = parts[0];
+    if (!ehh::statistic_from_name(it.command, &it.stat)) {
       std::cerr << main_usage;
-      throw Error("unknown statistic '" + c + "'");
+      throw Error("unknown statistic '" + it.command + "'");
     }
-    if (bit & stat_bit(s)) throw Error("statistic " + c + " given twice");
-    opt.stats.push_back(s);
-    opt.commands.push_back(c);
-    bit |= stat_bit(s);
+    std::string auto_name = it.command;
+    for (size_t k = 1; k < parts.size(); k++) {
+      const std::string& kv = parts[k];
+      const size_t eq = kv.find('=');
+      const std::string key = kv.substr(0, eq);
+      const std::string v = eq == std::string::npos ? "" : kv.substr(eq + 1);
+      const ItemOption* io = nullptr;
+      for (const ItemOption& o : item_options) {
+        if (key == o.key) io = &o;
+      }
+      if (io == nullptr) {
+        throw Error("unknown option '" + key + "' in '" + text +
+                    "' (options of a statistic in the list: maf, "
+                    "keep-low-freq, cutoff, max-extend, gap-scale, max-gap, "
+                    "trunc-ok, alt, name)");
+      }
+      if (!(io->stats & stat_bit(it.stat))) {
+        throw Error("option " + key + " does not apply to " + it.command +
+                    " (in '" + text + "')");
+      }
+      if (!io->is_flag && v.empty()) {
+        throw Error("option " + key + " needs a value (in '" + text +
+                    "', e.g. " + key + "=...)");
+      }
+      for (const auto& prev : it.options) {
+        if (prev.first == key) {
+          throw Error("option " + key + " given twice in '" + text + "'");
+        }
+      }
+      if (key == "name") {
+        if (!valid_name(v)) {
+          throw Error("invalid name '" + v + "' in '" + text + "' (use "
+                      "letters, digits, '_', '-' and '.')");
+        }
+        it.name = v;
+      } else {
+        if (io->is_flag) {
+          auto_name += flag_value(text, key, v) ? "_" + key : "_no-" + key;
+        } else {
+          auto_name += "_" + key + v;
+        }
+      }
+      it.options.emplace_back(key, v);
+    }
+    if (it.name.empty()) it.name = auto_name;
+    if (!valid_name(it.name)) {
+      throw Error("the outputs of '" + text + "' would be named '" +
+                  it.name + "': give a name (" + it.command +
+                  ":...:name=<name>)");
+    }
+    for (const ListItem& prev : items) {
+      if (prev.name == it.name) {
+        throw Error("two statistics of the list are named '" + it.name +
+                    "' (the names of their output files): give another "
+                    "name to one of them, e.g. " + it.command +
+                    ":maf=0.01 or " + it.command + ":name=" + it.name + "2");
+      }
+    }
+    opt.stats.push_back(it.stat);
+    opt.commands.push_back(it.command);
+    bit |= stat_bit(it.stat);
+    items.push_back(it);
   }
   opt.stat = opt.stats[0];
   opt.command = cmd;
@@ -416,6 +894,7 @@ bool parse_options(int argc, char** argv, Options& opt) {
   if (has("--out")) opt.out = get("--out");
   opt.all_loci = has("--all-loci");
   opt.quiet = has("--quiet");
+  if (has("--multi-param")) opt.multi_param = get("--multi-param");
 
   // checks (as in tidygensel)
   if (!(opt.maf >= 0 && opt.maf < 0.5)) {
@@ -464,6 +943,52 @@ bool parse_options(int argc, char** argv, Options& opt) {
   if (opt.has_single() && !opt.pops.empty() && opt.pops_file.empty()) {
     throw Error("--pop needs --pops");
   }
+
+  // the runs: each item of the list, for each set of parameters of
+  // --multi-param (or once); the options of the item override those of the
+  // set, which override those of the command line
+  std::vector<ParamSet> sets(1);
+  if (!opt.multi_param.empty()) sets = read_multi_param(opt.multi_param);
+  opt.runs.clear();
+  for (size_t i = 0; i < sets.size(); i++) {
+    const ParamSet& ps = sets[i];
+    for (const ListItem& it : items) {
+      StatRun r;
+      r.stat = it.stat;
+      r.command = it.command;
+      r.name = it.name;
+      r.prefix = opt.out;
+      if (!opt.multi_param.empty()) {
+        r.prefix += ".pconfig" + std::to_string(i);
+      }
+      const bool bp = Options::uses_map(it.stat);
+      r.maf = ps.has_maf ? ps.maf : opt.maf;
+      r.cutoff = ps.has_cutoff ? ps.cutoff : opt.cutoff;
+      // max-extend of the set: in bp, or in loci in a run of only nSL and
+      // XP-nSL (as --max-extend); max-extend-nsl: in loci
+      double ext_bp = opt.max_extend, ext_loci = opt.max_extend_nsl;
+      if (ps.has_ext) (bp_stats ? ext_bp : ext_loci) = ps.ext;
+      if (ps.has_ext_nsl) ext_loci = ps.ext_nsl;
+      r.max_extend = bp ? ext_bp : ext_loci;
+      r.gap_scale = opt.gap_scale;
+      r.max_gap = opt.max_gap;
+      r.keep_low_freq = opt.keep_low_freq;
+      r.trunc_ok = opt.trunc_ok;
+      r.alt = opt.alt;
+      apply_item(it, r);
+      std::string where = "in '" + it.text + "'";
+      if (!opt.multi_param.empty()) {
+        where += " with " + opt.multi_param + " params[" +
+                 std::to_string(i) + "]";
+      }
+      check_run(r, where + ": ");
+      opt.runs.push_back(r);
+    }
+  }
+  // (Options::stats: the statistic of each run)
+  opt.stats.clear();
+  for (const StatRun& r : opt.runs) opt.stats.push_back(r.stat);
+  opt.stat = opt.stats[0];
   return true;
 }
 
