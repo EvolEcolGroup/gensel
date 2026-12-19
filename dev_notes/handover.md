@@ -40,8 +40,10 @@ before pushing gensel's branch, or the submodule cannot be fetched.
 
 - **Read:** `reader_speed.md`, "Open questions"; in tidygensel
   `src/ehh_core.cpp`, `run_tasks()`: each independent chunk of a sweep
-  replays the PBWT (decode and update) over its max-extend window,
-  +19% instructions at 6 threads on chr19_small (tidygensel session).
+  replays the PBWT (decode and update) over its max-extend window:
+  +19% instructions at 6 threads on chr19_small, a 5 Mb region, but only
+  1-7% of the loci replayed on whole chromosomes (tidygensel session), so
+  this matters only for scans of small regions.
   Fewer chunks (t1 rather than t2) was tested on 2026-12-19 and gains
   nothing (t1 was already chosen). Lead 5 (the reader's chunks) is done:
   `9be3015`.

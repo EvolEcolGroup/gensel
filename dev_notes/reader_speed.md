@@ -95,5 +95,8 @@ memmove 3%.
   session in a scratch build (2026-12-19): no change at 6 threads on
   chr19_small (85.7 against 85.6 G instructions, 1.71 against 1.69 s for
   10 calls), as t1 was already chosen there. The extra work is the
-  warm-up windows themselves; reducing it needs shorter or shared
-  warm-ups, not fewer chunks (P3).
+  warm-up windows themselves, and it is large only because chr19_small is a
+  5 Mb region (each 1 Mb window a fifth of the sweep); on whole
+  chromosomes the warm-ups replay about 2-7% (chr19) and 1-2% (chr1) of the
+  loci. Shorter or shared warm-ups would matter only for scans of small
+  regions at many threads (P3 at most).

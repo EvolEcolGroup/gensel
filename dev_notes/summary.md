@@ -32,6 +32,6 @@ reader's chunks were 128 MB, beyond the cache, and making them about 16 MB
 
 **Next steps**
 - [ ] **P1** [review] Push and open the PRs, in order: tidygensel `perf/packed-input` (0.1.2.9006), then `perf/rare-update` (0.1.2.9007), then gensel `feat/packed-genotypes` with its submodule on the merged tidygensel dev. Blocks the rest; nothing is pushed yet.
-- [ ] **P3** [claude] Lead 10: shorter or shared warm-ups of the chunks of a sweep in `run_tasks()` (each chunk replays the PBWT over its max-extend window: +19% instructions at 6 threads; fewer chunks was tested and gains nothing): done when timed on manica01 at 8 threads, kept only if faster.
+- [ ] **P3** [claude] Lead 10 (optional): shorter or shared warm-ups of the chunks of a sweep in `run_tasks()`, which matter only for scans of small regions at many threads (+19% instructions on a 5 Mb region at 6 threads; 1-7% of the loci replayed on whole chromosomes; fewer chunks gains nothing).
 - [ ] **P3** [claude] Decode VCF genotypes straight into packed bits and counts, skipping the byte column (a quarter of the reading time on one thread).
 - [ ] **P3** [cleanup] Remove the worktrees `~/git/gensel_base`, `~/git/gensel_check`, `~/git/tidygensel_packed`, `~/git/tidygensel_rare` and `~/project_temp/claude/gensel/` on both machines once the PRs are merged.
