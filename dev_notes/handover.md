@@ -6,6 +6,11 @@ the topic documents listed in `README.md`.
 
 ## Branches
 
+- `ci/workflows` (CI on three OSes, release binaries, Windows output fix):
+  merged into dev (#19) without a version bump (Andrea, 2026-12-19: CI
+  only); `main` unchanged. `release.yml` runs only from `main`, so the
+  first binaries come with 0.1.4 (Andrea, 2026-12-19).
+
 None open for this job. gensel#16 (`feat/packed-genotypes`), tidygensel#55
 (`perf/packed-input`) and #56 (`perf/rare-update`) were merged on 19
 December 2026; gensel dev `44b184d` has its submodule on tidygensel dev
