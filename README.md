@@ -229,10 +229,12 @@ of a statistic of the list override those of every set
   chromosome and position); `--pmap` uses physical distances instead
   (positions in Mb, as selscan: gaps and `--max-extend` are still in bp).
   nSL and XP-nSL need neither.
-- Memory holds one chromosome at a time, one byte per genotype and per site
-  used (sites whose minor allele frequency is below `--maf` in every
-  population analysed are not stored, unless `--keep-low-freq`), plus the
-  raw scores.
+- Memory holds one chromosome at a time, two bits per genotype and per
+  site used (sites whose minor allele frequency is below `--maf` in every
+  population analysed are not stored, unless `--keep-low-freq`), plus a
+  mask for each site with missing genotypes in a population that does not
+  use it, plus the raw scores: about 4 GB for chromosome 1 of 1000 Genomes
+  (2,504 individuals) with all its 6.2 million segregating sites.
 
 ### Output
 

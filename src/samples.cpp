@@ -212,18 +212,39 @@ SampleLayout make_layout(const Options& opt,
       if (L.absent_examples.size() < 5) L.absent_examples.push_back(kv.first);
     }
   }
+  // the population of each sample of the VCF (-1 if not analysed)
+  std::vector<int> group_of_sample(samples.size(), -1);
   for (size_t i = 0; i < samples.size(); i++) {
     auto it = pf.pop_of_sample.find(samples[i]);
     if (it == pf.pop_of_sample.end()) {
       L.n_not_in_pops++;
       continue;
     }
-    int g = group_of_pop[it->second];
-    if (g < 0) continue;
-    L.row_of_sample[i] = L.nrow;
-    L.pops[g].rows.push_back(L.nrow);
-    L.row_group.push_back(g);
-    L.nrow++;
+    group_of_sample[i] = group_of_pop[it->second];
+  }
+  // The rows are numbered population by population (in VCF order within
+  // each), not in VCF order: the XP pair first (A, then B), then the other
+  // populations in order. The samples of a population then occupy
+  // consecutive rows, and the two of the XP pair one run of rows, so that
+  // each task of the kernel reads one contiguous range of every column
+  // (VCF files often list the samples by name, which interleaves the
+  // populations). The results do not depend on the order of the rows.
+  std::vector<int> row_order;
+  if (L.xp_a >= 0) {
+    row_order.push_back(L.xp_a);
+    row_order.push_back(L.xp_b);
+  }
+  for (int g = 0; g < static_cast<int>(L.pops.size()); g++) {
+    if (g != L.xp_a && g != L.xp_b) row_order.push_back(g);
+  }
+  for (int g : row_order) {
+    for (size_t i = 0; i < samples.size(); i++) {
+      if (group_of_sample[i] != g) continue;
+      L.row_of_sample[i] = L.nrow;
+      L.pops[g].rows.push_back(L.nrow);
+      L.row_group.push_back(g);
+      L.nrow++;
+    }
   }
   for (const Population& p : L.pops) {
     if (p.rows.empty()) {

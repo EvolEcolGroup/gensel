@@ -245,6 +245,22 @@ void count_alleles(const unsigned char* col, const std::vector<GroupRun>& runs,
 void count_alleles(const unsigned char* col, const std::vector<int>& row_group,
                    int n_groups, AlleleCounts& out);
 
+// Packed genotypes (dev_notes/packed_genotypes.md): a column of nrow
+// genotypes in packed_words(nrow) 64-bit words, two bits per row: bits 2r
+// and 2r + 1 (bit b is bit b % 64 of word b / 64) are the first and the
+// second allele of row r (0|1 and the unphased heterozygote: 0 then 1;
+// 1|0: 1 then 0). A missing genotype has both bits 0, and bit r set in the
+// missing mask of its column, mask_words(nrow) words. The bits beyond the
+// last row are 0.
+inline size_t packed_words(size_t nrow) { return (2 * nrow + 63) / 64; }
+inline size_t mask_words(size_t nrow) { return (nrow + 63) / 64; }
+// pack the column of genotype bytes col (GenotypeByte) into out
+// (packed_words(nrow) words)
+void pack_column(const unsigned char* col, size_t nrow, uint64_t* out);
+// the missing mask of col into mask (mask_words(nrow) words); returns whether
+// any genotype is missing
+bool missing_mask(const unsigned char* col, size_t nrow, uint64_t* mask);
+
 } // namespace gensel
 
 #endif

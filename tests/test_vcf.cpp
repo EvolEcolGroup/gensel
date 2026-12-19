@@ -470,6 +470,39 @@ TEST(count_alleles_by_group) {
   CHECK_EQ(c.n_missing[1], 1.0);
 }
 
+// packed columns: the bits of each genotype and the missing masks, for
+// every number of rows around the word boundaries (32 rows per packed word,
+// 64 per mask word)
+TEST(pack_column_round_trip) {
+  // the two bits of each genotype byte: first allele in the lower bit
+  const unsigned char some[5] = {G_00, G_01, G_11, G_MISSING, G_10};
+  const uint64_t pair[5] = {0, 2, 3, 0, 1};
+  for (size_t nrow : {1, 2, 31, 32, 33, 63, 64, 65, 100, 129}) {
+    std::vector<unsigned char> col(nrow);
+    for (size_t r = 0; r < nrow; r++) col[r] = some[(r * 7 + r / 3) % 5];
+    // (with a guard word after each array, which must stay untouched)
+    std::vector<uint64_t> packed(packed_words(nrow) + 1, ~0ULL);
+    std::vector<uint64_t> mask(mask_words(nrow) + 1, ~0ULL);
+    pack_column(col.data(), nrow, packed.data());
+    const bool any = missing_mask(col.data(), nrow, mask.data());
+    CHECK_EQ(packed.back(), ~0ULL);
+    CHECK_EQ(mask.back(), ~0ULL);
+    bool expect_any = false;
+    for (size_t r = 0; r < nrow; r++) {
+      const unsigned char g = col[r];
+      const uint64_t bits = (packed[r / 32] >> (2 * (r % 32))) & 3;
+      CHECK_EQ(bits, pair[g == G_10 ? 4 : g]);
+      CHECK_EQ((mask[r / 64] >> (r % 64)) & 1, uint64_t(g == G_MISSING));
+      expect_any |= g == G_MISSING;
+    }
+    CHECK_EQ(any, expect_any);
+    // the bits beyond the last row are 0
+    const size_t used = (2 * nrow) % 64, mused = nrow % 64;
+    if (used) CHECK_EQ(packed[packed_words(nrow) - 1] >> used, 0ULL);
+    if (mused) CHECK_EQ(mask[mask_words(nrow) - 1] >> mused, 0ULL);
+  }
+}
+
 TEST(vcf_bgzf_parallel_and_errors) {
   std::vector<std::string> s = {"s1", "s2", "s3", "s4", "s5", "s6"};
   std::string text = vcf_header(s);
