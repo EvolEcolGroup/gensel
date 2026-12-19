@@ -38,22 +38,23 @@ version of tidygensel that made the expected results.
 ### Precompiled binaries
 
 Each [release](https://github.com/EvolEcolGroup/gensel/releases/latest)
-has ready-to-run binaries, built and tested by GitHub Actions:
+has ready-to-run binaries, built and tested by GitHub Actions. Those of the
+latest release, gensel 0.1.4:
 
-| file | system |
-|------|--------|
-| `gensel-<version>-linux-x86_64.tar.gz` | Linux, x86-64 (static: any distribution) |
-| `gensel-<version>-linux-arm64.tar.gz` | Linux, 64-bit ARM (static) |
-| `gensel-<version>-macos-arm64.tar.gz` | macOS 13.3 or later, Apple Silicon |
-| `gensel-<version>-macos-x86_64.tar.gz` | macOS 13.3 or later, Intel |
-| `gensel-<version>-windows-x86_64.zip` | Windows 10 or later, x86-64 |
+| download | system |
+|----------|--------|
+| [gensel-0.1.4-linux-x86_64.tar.gz](https://github.com/EvolEcolGroup/gensel/releases/download/v0.1.4/gensel-0.1.4-linux-x86_64.tar.gz) | Linux, x86-64 (static: any distribution) |
+| [gensel-0.1.4-linux-arm64.tar.gz](https://github.com/EvolEcolGroup/gensel/releases/download/v0.1.4/gensel-0.1.4-linux-arm64.tar.gz) | Linux, 64-bit ARM (static) |
+| [gensel-0.1.4-macos-arm64.tar.gz](https://github.com/EvolEcolGroup/gensel/releases/download/v0.1.4/gensel-0.1.4-macos-arm64.tar.gz) | macOS 13.3 or later, Apple Silicon |
+| [gensel-0.1.4-macos-x86_64.tar.gz](https://github.com/EvolEcolGroup/gensel/releases/download/v0.1.4/gensel-0.1.4-macos-x86_64.tar.gz) | macOS 13.3 or later, Intel |
+| [gensel-0.1.4-windows-x86_64.zip](https://github.com/EvolEcolGroup/gensel/releases/download/v0.1.4/gensel-0.1.4-windows-x86_64.zip) | Windows 10 or later, x86-64 |
 
 Unpack the archive and put `gensel` (`gensel.exe` on Windows) somewhere on
 your `PATH`, e.g.:
 
 ```sh
-tar -xzf gensel-0.1.3-linux-x86_64.tar.gz
-cp gensel-0.1.3-linux-x86_64/gensel ~/.local/bin/
+tar -xzf gensel-0.1.4-linux-x86_64.tar.gz
+cp gensel-0.1.4-linux-x86_64/gensel ~/.local/bin/
 gensel --version
 ```
 
