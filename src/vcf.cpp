@@ -690,14 +690,20 @@ VcfFile::VcfFile(const std::string& path, size_t buffer_size, int n_threads)
   if (!found) {
     throw Error(path + ": no #CHROM header line found (is it a VCF file?)");
   }
-  // chunks of at least 16 records per thread (about 4 characters per
+  // chunks of 2 to 16 records per thread (about 4 characters per
   // genotype), so that the records of a chunk can be decoded in parallel
-  // even with many samples (e.g. 250,000 samples: 1 MB per record), at most
-  // 1 GB
+  // even with many samples, and of about 16 MB at most beyond 2 records per
+  // thread: the text of a chunk, written by the decompression and read by
+  // the decoding, then stays in the last-level cache. (With 16 records per
+  // thread at 250,000 samples, 1 MB per record, chunks of 128 MB made the
+  // reading 3.5x slower on 8 threads: scale_500k, manica01, 2026-12-19.)
   const size_t record_bytes = 4 * samples_.size() + 256;
-  const size_t n_records = 16 * static_cast<size_t>(n_threads > 0 ? n_threads : 1);
+  const size_t n_thr = static_cast<size_t>(n_threads > 0 ? n_threads : 1);
+  const size_t target = static_cast<size_t>(16) << 20;
+  const size_t per_thread = std::max<size_t>(
+    2, std::min<size_t>(16, target / (record_bytes * n_thr)));
   reader_.set_min_chunk_bytes(std::min<size_t>(
-    record_bytes * n_records, static_cast<size_t>(1) << 30));
+    record_bytes * per_thread * n_thr, static_cast<size_t>(1) << 30));
 }
 
 std::string VcfFile::where(const VcfRecord& rec) const {
