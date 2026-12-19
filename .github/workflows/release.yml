@@ -283,6 +283,11 @@ jobs:
       TAG: ${{ needs.version.outputs.tag }}
       PRERELEASE: ${{ inputs.prerelease }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: NEWS.md
+          sparse-checkout-cone-mode: false
+
       - uses: actions/download-artifact@v8
         with:
           pattern: gensel-*
@@ -310,6 +315,17 @@ jobs:
           instructions are in the README.
           EOF
           sed -i 's/^ *//' notes.md
+          # the changes of this version, from its section of NEWS.md
+          if [ -f NEWS.md ]; then
+            awk -v h="# gensel $VERSION" '
+              $0 == h { on = 1; next }
+              on && /^# / { exit }
+              on { print }' NEWS.md > news.md
+            if grep -q '[^[:space:]]' news.md; then
+              { echo; echo "## Changes"; cat news.md; } >> notes.md
+            fi
+          fi
+          cat notes.md
           gh release create "$TAG" --target "$GITHUB_SHA" \
             --title "gensel $VERSION" --notes-file notes.md "${flags[@]}"
 
