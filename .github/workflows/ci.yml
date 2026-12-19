@@ -1,0 +1,111 @@
+# Quick check on the three operating systems: build gensel (Release) and run
+# its ctest suite on Linux, macOS (Apple Silicon) and Windows.
+name: CI
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # (macOS) the oldest macOS supported, as for the release binaries: 13.3,
+  # the first whose libc++ has std::to_chars() for doubles
+  MACOSX_DEPLOYMENT_TARGET: "13.3"
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux
+            os: ubuntu-latest
+            shell: bash
+          - name: macos
+            os: macos-latest
+            shell: bash
+          - name: windows
+            os: windows-latest
+            shell: msys2 {0}
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      # (Windows: no CRLF conversion, which would also mark the tidygensel
+      # submodule as modified in gensel --version)
+      - name: Keep LF line endings (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      # macOS: Apple clang has no OpenMP runtime; Homebrew's libomp provides
+      # it (found through OpenMP_ROOT)
+      - name: Install libomp (macOS)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+        run: |
+          brew install libomp
+          echo "CMAKE_ARGS=-DOpenMP_ROOT=$(brew --prefix libomp)" >> "$GITHUB_ENV"
+
+      # Windows: MSYS2's UCRT64 toolchain (GCC with OpenMP, zlib, CMake)
+      - name: Set up MSYS2 (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          cache: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-libgomp
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-zlib
+            git
+
+      - name: Configure
+        run: |
+          gen=""
+          if [ "$RUNNER_OS" = "Windows" ]; then gen="-G Ninja"; fi
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release $gen $CMAKE_ARGS \
+            2>&1 | tee configure.log
+          # the scans must run on several threads
+          if grep -q "OpenMP not found" configure.log; then
+            echo "::error::OpenMP not found"; exit 1
+          fi
+
+      - name: Build
+        run: cmake --build build --parallel 4
+
+      - name: Test
+        run: |
+          build/gensel --version
+          ctest --test-dir build --output-on-failure
+
+      # the kernel without its AVX2 paths (the SSE2 ones), as on x86-64 CPUs
+      # without AVX2; macOS arm64 already runs the scalar paths
+      - name: Build and test without AVX2 (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cmake -S . -B build_noavx2 -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_FLAGS=-DEHH_NO_AVX2 > /dev/null
+          cmake --build build_noavx2 --parallel 4
+          ctest --test-dir build_noavx2 --output-on-failure
