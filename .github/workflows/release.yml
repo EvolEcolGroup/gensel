@@ -1,7 +1,10 @@
 # Precompiled binaries: on each push to main (a release), build gensel on
 # Linux, macOS and Windows and attach the archives to the GitHub Release
 # v<version> (the version of project() in CMakeLists.txt), creating the tag
-# and the release if they are missing. Re-running replaces the assets. On a
+# and the release if they are missing. A push to main whose version already
+# has its release (e.g. a change to the README after a release) builds
+# nothing, so that the published binaries and their checksums stay those of
+# the release commit. Running it by hand replaces the assets. On a
 # development version (x.y.z.9xxx) without a tag, nothing is built.
 #
 # Run by hand (Actions > Release binaries > Run workflow) to rebuild the
@@ -52,6 +55,9 @@ jobs:
       - id: v
         env:
           INPUT_TAG: ${{ inputs.tag }}
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           version=$(sed -nE 's/^project\(gensel VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)
           if [ -z "$version" ]; then
@@ -69,6 +75,13 @@ jobs:
               release=false
               echo "::notice::$version is not a release version (x.y.z) and no tag was given: nothing to build"
             fi
+          fi
+          # on a push, a release that exists is left alone (run by hand to
+          # rebuild its binaries)
+          if [ "$release" = true ] && [ "$EVENT" = push ] &&
+            gh release view "$tag" > /dev/null 2>&1; then
+            release=false
+            echo "::notice::the release $tag exists: nothing to build (run the workflow by hand to rebuild its binaries)"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "release=$release" >> "$GITHUB_OUTPUT"
