@@ -3,6 +3,21 @@
 Newest entry first. Never rewrite old entries: add a correction as a new
 entry.
 
+## 2026-12-19 night (laptopX1gen14, manica01): timings, speed leads 7, 5, 10
+
+- manica01, gensel bytes against packed (6 alternated rounds, 1 and 8
+  threads, 5 datasets and chr1 with 26 populations): identical outputs,
+  peak memory 2.2-3.6x lower, times equal to 10% faster
+  (`packed_genotypes.md`, Numbers).
+- Lead 7 (from the tidygensel session): AVX2 PBWT update for loci with a
+  rare allele, tidygensel `perf/rare-update` (`75634a1`, NEWS and
+  0.1.2.9007 `24b9962`, local): whole gensel runs 3-13% faster on one
+  thread, identical; mutants caught.
+- Lead 10: reading is half of a whole run; at 250,000 samples the reader's
+  128 MB chunks were the problem. Lead 5: chunks of about 16 MB
+  (`9be3015`): scale_500k 10.2 -> 6.3 s on 8 threads (`reader_speed.md`).
+- Also `19b2a06` SSE2 `pack_column()` (-2-3% cycles, laptop).
+
 ## 2026-12-18 late (laptopX1gen14): packed input of the kernel, gensel on it
 
 - Andrea's go-ahead for the kernel (2026-12-18, evening). tidygensel branch

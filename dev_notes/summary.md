@@ -25,11 +25,13 @@ On manica01 (medians of 6 alternated rounds), bytes to packed: chr1 iHS
 for loci with a rare allele (tidygensel `perf/rare-update`, 0.1.2.9007),
 makes whole gensel runs 3-13% faster again on one thread (identical
 outputs). Measuring lead 10 showed that reading the VCF is half of a whole
-gensel run on real data (chr1: 11.7 of 20.8 s), and that scale_500k runs
-slower on 8 threads than on 4 (memory traffic): see `reader_speed.md`.
+gensel run on real data (chr1: 11.7 of 20.8 s); at 250,000 samples the
+reader's chunks were 128 MB, beyond the cache, and making them about 16 MB
+(lead 5) cuts the whole scale_500k run from 10.2 to 6.3 s on 8 threads
+(`9be3015`; `reader_speed.md`).
 
 **Next steps**
 - [ ] **P1** [review] Push and open the PRs, in order: tidygensel `perf/packed-input` (0.1.2.9006), then `perf/rare-update` (0.1.2.9007), then gensel `feat/packed-genotypes` with its submodule on the merged tidygensel dev. Blocks the rest; nothing is pushed yet.
-- [ ] **P2** [claude] Lead 5: make the reader keep each record's text in cache between decompression and decoding (smaller chunks, then a fused pass if needed): done when reading alone is faster on manica01 at 1 and 8 threads, with identical outputs.
+- [ ] **P2** [claude] Lead 10: try fewer chunks per sweep in `run_tasks()` when the sweeps already fill the threads (each chunk replays the PBWT over its max-extend window): done when timed on manica01 at 8 threads (chr1, chr19, scale_500k), kept only if faster.
 - [ ] **P3** [claude] Decode VCF genotypes straight into packed bits and counts, skipping the byte column (a quarter of the reading time on one thread).
 - [ ] **P3** [cleanup] Remove the worktrees `~/git/gensel_base`, `~/git/gensel_check`, `~/git/tidygensel_packed`, `~/git/tidygensel_rare` and `~/project_temp/claude/gensel/` on both machines once the PRs are merged.

@@ -36,14 +36,19 @@ before pushing gensel's branch, or the submodule cannot be fetched.
   under ASan and UBSan.
 - **Done when:** the three PRs are merged (by Andrea).
 
-### 2. **P2** [claude] Lead 5: the reader's chunks, then fusing decompression and decoding
+### 2. **P2** [claude] Lead 10: fewer chunks per sweep
 
-- **Read:** `reader_speed.md` (reading is half of a whole run on real data;
-  at 250,000 samples each chunk is 128 MB of text, written and read back).
-- **Do:** see `reader_speed.md`, "Open questions", for the result of the
-  chunk-size test of 2026-12-19 and what follows from it.
-- **Check:** ctest (Release, ASan, UBSan), whole runs compared with `cmp`,
-  timings on manica01 (reading alone with `--maf 0.49`, and whole runs).
+- **Read:** `reader_speed.md`, "Open questions"; in tidygensel
+  `src/ehh_core.cpp`, `run_tasks()`: `n_indep` chooses t2 = 2 x ceil(n_cores
+  / n_sweeps) chunks per sweep when `sum_warm(t2) <= n / 3`, and each
+  chunk replays the PBWT over its max-extend window (the tidygensel session
+  measured +19% instructions at 6 threads, chr19_small).
+- **Do:** on a branch of the kernel, prefer t1 when the sweeps already
+  fill the threads; time chr19, chr1 and scale_500k at 8 threads on
+  manica01 (gensel and tidygensel). Lead 5 (the reader's chunks) is done:
+  `9be3015`.
+- **Check:** compare_outputs at tolerance 0 (results do not depend on the
+  chunks), the full suite.
 
 ### 3. **P3** [claude] Decode straight into packed bits
 
