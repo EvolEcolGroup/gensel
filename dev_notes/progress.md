@@ -3,6 +3,18 @@
 Newest entry first. Never rewrite old entries: add a correction as a new
 entry.
 
+## 2026-12-19 (laptopX1gen14): CI and release binaries
+
+- Branch `ci/workflows` (PR into dev, 0.1.3.9001): `ci.yml` builds and runs
+  ctest on Linux, macOS arm64 (Homebrew libomp) and Windows (MSYS2 UCRT64),
+  plus Linux with `-DEHH_NO_AVX2`; about 1-1.5 min per OS.
+- `release.yml` (push to main, or by hand with a tag) attaches static
+  binaries to Release v<version>: Linux x86-64/arm64, macOS arm64/x86-64
+  (13.3+, Andrea's choice: std::to_chars needs it; static libomp from LLVM
+  21.1.8, cached), Windows x86-64. Tested on throw-away `v0.0.0-citest`.
+- Windows: std::rename() did not replace existing outputs; MoveFileExA
+  there, new test regression_overwrite; Linux outputs byte-identical.
+
 ## 2026-12-19 (laptopX1gen14): merged
 
 - The tidygensel session merged, with Andrea's go-ahead: tidygensel#55
