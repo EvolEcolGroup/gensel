@@ -36,19 +36,19 @@ before pushing gensel's branch, or the submodule cannot be fetched.
   under ASan and UBSan.
 - **Done when:** the three PRs are merged (by Andrea).
 
-### 2. **P2** [claude] Lead 10: fewer chunks per sweep
+### 2. **P3** [claude] Lead 10: shorter or shared warm-ups
 
 - **Read:** `reader_speed.md`, "Open questions"; in tidygensel
-  `src/ehh_core.cpp`, `run_tasks()`: `n_indep` chooses t2 = 2 x ceil(n_cores
-  / n_sweeps) chunks per sweep when `sum_warm(t2) <= n / 3`, and each
-  chunk replays the PBWT over its max-extend window (the tidygensel session
-  measured +19% instructions at 6 threads, chr19_small).
-- **Do:** on a branch of the kernel, prefer t1 when the sweeps already
-  fill the threads; time chr19, chr1 and scale_500k at 8 threads on
-  manica01 (gensel and tidygensel). Lead 5 (the reader's chunks) is done:
+  `src/ehh_core.cpp`, `run_tasks()`: each independent chunk of a sweep
+  replays the PBWT (decode and update) over its max-extend window,
+  +19% instructions at 6 threads on chr19_small (tidygensel session).
+  Fewer chunks (t1 rather than t2) was tested on 2026-12-19 and gains
+  nothing (t1 was already chosen). Lead 5 (the reader's chunks) is done:
   `9be3015`.
-- **Check:** compare_outputs at tolerance 0 (results do not depend on the
-  chunks), the full suite.
+- **Do:** shorter warm-ups (start where the EHH of the chunk's first cores
+  can reach, not max-extend) or a shared serial state pass; time chr19,
+  chr1 and scale_500k at 8 threads on manica01.
+- **Check:** compare_outputs at tolerance 0, the full suite.
 
 ### 3. **P3** [claude] Decode straight into packed bits
 

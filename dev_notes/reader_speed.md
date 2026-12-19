@@ -91,4 +91,9 @@ memmove 3%.
   the tidygensel session (2026-12-19): each chunk of a sweep replays the
   PBWT over its max-extend window, +19% instructions at 6 threads on
   chr19_small in tidygensel; fewer chunks when the sweeps already fill the
-  threads (t1 rather than t2 in `run_tasks()`) is untested.
+  threads (t1 rather than t2 in `run_tasks()`) was tested by the tidygensel
+  session in a scratch build (2026-12-19): no change at 6 threads on
+  chr19_small (85.7 against 85.6 G instructions, 1.71 against 1.69 s for
+  10 calls), as t1 was already chosen there. The extra work is the
+  warm-up windows themselves; reducing it needs shorter or shared
+  warm-ups, not fewer chunks (P3).
