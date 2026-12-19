@@ -17,3 +17,5 @@ and `handover.md` (next tasks); `progress.md` is the log, newest first.
 - `packed_genotypes.md`: genotypes stored two bits per individual, the
   packed input of the shared kernel (tidygensel's `src/ehh_core.*`), the
   population-ordered rows; design, decisions, checks and numbers.
+- `reader_speed.md`: the time spent reading the VCF (half of whole runs on
+  real data), the reader's chunks, and speed leads 5 and 10.

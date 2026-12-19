@@ -1,6 +1,6 @@
 # gensel: summary
 
-Updated 2026-12-18 (laptopX1gen14). gensel's jobs are tracked in
+Updated 2026-12-19 (laptopX1gen14). gensel's jobs are tracked in
 tidygensel's issue, dramanica/claude_jobs#6 (Andrea, 2026-12-18): its items
 there start with "gensel packed genotypes", and are added to that issue's
 body by hand (not with `sync_issue.py`, which would replace tidygensel's
@@ -9,27 +9,27 @@ items).
 ## gensel packed genotypes: dramanica/claude_jobs#6 (shared with tidygensel)
 
 gensel, the standalone C++ program that runs tidygensel's EHH kernel on VCF
-files: packed-bit genotype storage.
+files: packed-bit genotype storage, and the speed leads that depend on it.
 
-**Status.** The design is in `dev_notes/packed_genotypes.md`, and its gensel
-side (rows numbered by population, genotypes packed two bits per individual
-in the reader) is on the local branch `feat/packed-genotypes`, with ctest
-passing in Release, ASan and UBSan and whole-run outputs byte-identical to
-dev's. The genotype matrix will take a quarter of the memory (chr1 of
-1000 Genomes with all segregating sites: 15.5 GB to 3.9 GB). Handover:
-`dev_notes/handover.md`.
+**Status.** Done and checked, all local (not pushed): gensel
+`feat/packed-genotypes` stores the genotypes in two bits and scans them
+through the kernel's new packed input (tidygensel `perf/packed-input`,
+0.1.2.9006); outputs are identical to the byte path, and peak memory falls
+2.2-3.6x (chr1 1.73 to 0.80 GB) at the same speed or up to 10% faster.
+Handover: `dev_notes/handover.md`.
 
-The kernel (tidygensel's `src/ehh_core.*`) still reads bytes, so gensel
-expands each chromosome back into bytes before the scan: the memory and
-speed gains come only with the packed input of the kernel, which waits for
-tidygensel `dev` to have tonight's merged speed stack. The expected speed
-gain is 5-10% on one thread (decoding was 9-11% of the XP pair's time),
-possibly more with 8 threads (a quarter of the memory traffic).
+On manica01 (medians of 6 alternated rounds), bytes to packed: chr1 iHS
+21.3 to 20.8 s on 1 thread and 4.24 to 4.02 s on 8; scale_500k 19.4 to
+18.1 s and 12.0 to 10.8 s; chr1 with 26 populations 13.6 to 13.4 s, with
+8.9 to 5.9 GB. The tidygensel session's speed lead 7, an AVX2 PBWT update
+for loci with a rare allele (tidygensel `perf/rare-update`, 0.1.2.9007),
+makes whole gensel runs 3-13% faster again on one thread (identical
+outputs). Measuring lead 10 showed that reading the VCF is half of a whole
+gensel run on real data (chr1: 11.7 of 20.8 s), and that scale_500k runs
+slower on 8 threads than on 4 (memory traffic): see `reader_speed.md`.
 
 **Next steps**
-- [ ] **P1** [decide] Go ahead with the kernel changes once tidygensel dev has the merged stack? Recommended: yes, as designed in `packed_genotypes.md` (a packed overload beside the byte input). Blocks the next two.
-- [ ] **P1** [claude] Add the packed input to the kernel in tidygensel (branch from the merged dev, tests under every forced SIMD path, version bump, NEWS): done when a PR into dev is ready.
-- [ ] **P1** [claude] Switch gensel's scan to the packed kernel, dropping the temporary expansion: done when ctest (Release, ASan, UBSan) and whole runs match dev.
-- [ ] **P2** [desktop] Time packed against bytes on manica01: gensel dev and `feat/packed-genotypes`, chr19, chr1, xp_chr1, scale_100k, scale_500k, 1 and 8 threads, with peak RSS; about 2 hours. Results in `packed_genotypes.md`.
-- [ ] **P2** [review] Review and merge `feat/packed-genotypes` into gensel dev, after the steps above.
-- [ ] **P3** [cleanup] Remove the worktrees `~/git/gensel_base`, `~/git/gensel_check` and the builds under `~/project_temp/claude/gensel/` when the job is done.
+- [ ] **P1** [review] Push and open the PRs, in order: tidygensel `perf/packed-input` (0.1.2.9006), then `perf/rare-update` (0.1.2.9007), then gensel `feat/packed-genotypes` with its submodule on the merged tidygensel dev. Blocks the rest; nothing is pushed yet.
+- [ ] **P2** [claude] Lead 5: make the reader keep each record's text in cache between decompression and decoding (smaller chunks, then a fused pass if needed): done when reading alone is faster on manica01 at 1 and 8 threads, with identical outputs.
+- [ ] **P3** [claude] Decode VCF genotypes straight into packed bits and counts, skipping the byte column (a quarter of the reading time on one thread).
+- [ ] **P3** [cleanup] Remove the worktrees `~/git/gensel_base`, `~/git/gensel_check`, `~/git/tidygensel_packed`, `~/git/tidygensel_rare` and `~/project_temp/claude/gensel/` on both machines once the PRs are merged.
