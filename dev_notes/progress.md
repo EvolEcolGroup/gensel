@@ -5,7 +5,7 @@ entry.
 
 ## 2026-12-19 (laptopX1gen14): CI and release binaries
 
-- Branch `ci/workflows` (PR into dev, 0.1.3.9001): `ci.yml` builds and runs
+- Branch `ci/workflows` (#19 into dev, no version bump: Andrea, CI only; main waits for 0.1.4): `ci.yml` builds and runs
   ctest on Linux, macOS arm64 (Homebrew libomp) and Windows (MSYS2 UCRT64),
   plus Linux with `-DEHH_NO_AVX2`; about 1-1.5 min per OS.
 - `release.yml` (push to main, or by hand with a tag) attaches static
