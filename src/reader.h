@@ -1,6 +1,6 @@
 // Reads the VCF file(s) one chromosome at a time into an in-memory genotype
-// matrix (column-major bytes, one column per locus, one row per analysed
-// sample, with tidygensel's encoding), applying the filters on sites and
+// matrix (one column per locus, one row per analysed sample, two bits per
+// genotype: see pack_column() in vcf.h), applying the filters on sites and
 // keeping only the loci that will be used.
 #ifndef GENSEL_READER_H
 #define GENSEL_READER_H
@@ -38,10 +38,35 @@ struct ChromData {
   std::vector<unsigned char> retained;  // [k * n_roles + r]: used by slot r
   std::vector<unsigned char> core;      // [k * n_roles + r]: a core of r
   std::vector<int> col;                 // column in geno, or -1
-  // stored loci
-  ByteBuffer geno;                      // nrow x ncol, column-major
+  // stored loci: the genotypes of column c are the packed column (vcf.h,
+  // pack_column()) of words_per_col 64-bit words at geno_col(c); if any is
+  // missing, missing_index[c] is the index k of its missing mask, the
+  // mask_words(nrow) words at missing.data() + k * mask_words(nrow), and
+  // -1 otherwise (dev_notes/packed_genotypes.md)
+  ByteBuffer geno;                      // ncol packed columns
+  size_t words_per_col = 0;             // packed_words(nrow)
+  std::vector<int64_t> missing_index;   // one per column
+  std::vector<uint64_t> missing;        // the missing masks
   size_t ncol = 0;
   std::vector<double> gpos;             // genetic position of each column
+
+  const uint64_t* geno_col(size_t c) const {
+    return reinterpret_cast<const uint64_t*>(geno.data()) + c * words_per_col;
+  }
+  // the missing mask of column c, or null if none of its genotypes is missing
+  const uint64_t* missing_mask_col(size_t c) const {
+    const int64_t k = missing_index[c];
+    return k < 0 ? nullptr
+                 : missing.data() + static_cast<size_t>(k) * mask_words(nrow);
+  }
+  // the genotype byte (GenotypeByte) of row r at column c
+  unsigned char genotype(size_t c, size_t r) const {
+    // the byte of each pair of bits (first allele in the lower bit)
+    static constexpr unsigned char byte_of[4] = {G_00, G_10, G_01, G_11};
+    const uint64_t* m = missing_mask_col(c);
+    if (m != nullptr && ((m[r / 64] >> (r % 64)) & 1)) return G_MISSING;
+    return byte_of[(geno_col(c)[r / 32] >> (2 * (r % 32))) & 3];
+  }
 
   size_t n_sites() const { return pos.size(); }
   std::string_view id(size_t k) const {
@@ -92,14 +117,15 @@ class InputReader {
                    bool dropped, bool stored, const double* n_alt,
                    const double* n_valid, const double* n_missing,
                    const unsigned char* retained, const unsigned char* core,
-                   const unsigned char* col);
+                   const uint64_t* packed, const uint64_t* mask);
   void commit_pending(ChromData& cd);
   void save_pending(size_t k, int n_groups);
   // the genotypes of the sites a batch stores are copied into the chromosome
   // after the batch is committed, in parallel (while defer_copies_): where
-  // each column goes in cd.geno, and where it is in batch_cols_
+  // each packed column goes in cd.geno (in bytes), and where it is in
+  // batch_packed_
   bool defer_copies_ = false;
-  std::vector<std::pair<size_t, const unsigned char*>> copies_;
+  std::vector<std::pair<size_t, const uint64_t*>> copies_;
   void copy_columns(ChromData& cd);
   void finish_chromosome(ChromData& cd);
   void on_unphased(const VcfFile& f, const VcfRecord& rec, size_t sample);
@@ -123,7 +149,9 @@ class InputReader {
     std::string id;
     std::vector<double> n_alt, n_valid, n_missing;
     std::vector<unsigned char> retained, core;
-    std::vector<unsigned char> col;
+    std::vector<uint64_t> packed; // its packed column (if stored)
+    bool has_mask = false;        // whether it has a missing genotype
+    std::vector<uint64_t> mask;   // and then its missing mask
   } pending_;
 
   // reusable scratch buffers for parallel batch decoding
@@ -133,7 +161,13 @@ class InputReader {
   std::vector<std::string> batch_err_;
   std::vector<double> batch_n_alt_, batch_n_valid_, batch_n_missing_;
   std::vector<unsigned char> batch_retained_, batch_core_, batch_stored_;
+  // the genotype bytes of each item (nrow each), and, for the items stored,
+  // their packed column (packed_words(nrow) each) and, if they have a
+  // missing genotype (batch_has_mask_), their missing mask (mask_words(nrow)
+  // each)
   std::vector<unsigned char> batch_cols_;
+  std::vector<uint64_t> batch_packed_, batch_mask_;
+  std::vector<unsigned char> batch_has_mask_;
 
   // the statistic whose roles are computed (ehh::locus_role(): the same for
   // all statistics of a kind), for each kind

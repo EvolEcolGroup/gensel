@@ -84,7 +84,10 @@ TEST(reader_frequencies_and_maf_filter) {
   CHECK_EQ(int(cd.core[1]), 0);
   CHECK_EQ(cd.nrow, 4u);
   const unsigned char expect[4] = {G_01, G_00, G_11, G_00};
-  for (int i = 0; i < 4; i++) CHECK_EQ(int(cd.geno.data()[i]), int(expect[i]));
+  for (int i = 0; i < 4; i++) CHECK_EQ(int(cd.genotype(0, i)), int(expect[i]));
+  CHECK_EQ(cd.words_per_col, 1u);
+  CHECK_EQ(cd.geno.size(), 8u);   // one packed column of one word
+  CHECK_EQ(cd.missing_index[0], -1LL);
   CHECK_NEAR(cd.gpos[0], 100e-6, 0); // --pmap: physical positions in Mb
   CHECK(s.reader->next_chromosome(cd));
   CHECK_EQ(cd.name, std::string("2"));
@@ -138,6 +141,11 @@ TEST(reader_populations) {
   CHECK_EQ(s.layout.n_not_in_pops, 1u);       // s4
   CHECK_EQ(s.layout.n_pops_absent, 1u);       // zz
   CHECK_EQ(s.layout.row_of_sample[3], -1);
+  // the rows are numbered population by population: s1, s3 (p1), then s2
+  CHECK_EQ(s.layout.row_of_sample[0], 0);
+  CHECK_EQ(s.layout.row_of_sample[2], 1);
+  CHECK_EQ(s.layout.row_of_sample[1], 2);
+  CHECK(s.layout.row_group == std::vector<int>({0, 0, 1}));
   ChromData cd;
   CHECK(s.reader->next_chromosome(cd));
   // site a: p1 has 3/4 alternate alleles, p2 0/2; site b: p1 0/4, p2 2/2
@@ -281,7 +289,7 @@ TEST(reader_phasing) {
   CHECK(u.reader->unphased_where().find("s2 at 1:100 (a)") != std::string::npos);
   u.reader->set_phased(false);
   CHECK(u.reader->next_chromosome(cd));
-  CHECK_EQ(int(cd.geno.data()[0]), int(G_10)); // decoded as dosage 1
+  CHECK_EQ(int(cd.genotype(0, 0)), int(G_10)); // decoded as dosage 1
   // iHH12 needs phased data from the start
   Setup h;
   h.opt = ihs_options(u.opt.vcf);
@@ -441,7 +449,7 @@ TEST(reader_two_files) {
   CHECK_NEAR(cd.freq(0, 1), 0.5, 0);
   CHECK_NEAR(cd.freq(1, 1), 1.0 / 6, 1e-15);
   const unsigned char expect[5] = {G_01, G_00, G_11, G_00, G_10};
-  for (int i = 0; i < 5; i++) CHECK_EQ(int(cd.geno.data()[i]), int(expect[i]));
+  for (int i = 0; i < 5; i++) CHECK_EQ(int(cd.genotype(0, i)), int(expect[i]));
   // different sites, or alleles
   Setup d;
   d.opt = s.opt;
@@ -725,6 +733,16 @@ TEST(layout_xp_with_pops) {
   CHECK_EQ(s.layout.pops[0].rows.size(), 1u);
   CHECK_EQ(s.layout.row_of_sample[1], -1); // s2 (B) is not analysed
   CHECK_EQ(s.layout.nrow, 2);
+  // with a single-population statistic too (on B): the rows of the XP
+  // pair come first, C then A, whatever their order in the VCF, then B
+  s.opt.stats = {Stat::IHS, Stat::XPNSL};
+  s.opt.pops = {"B"};
+  s.start();
+  CHECK_EQ(s.layout.pops[0].name, std::string("B"));
+  CHECK_EQ(s.layout.xp_a, 1); // C
+  CHECK_EQ(s.layout.xp_b, 2); // A
+  CHECK(s.layout.row_of_sample == std::vector<int>({1, 2, 0, -1}));
+  CHECK(s.layout.row_group == std::vector<int>({1, 2, 0}));
 }
 
 // single-population and XP statistics together: the populations of the
@@ -754,6 +772,11 @@ TEST(layout_and_roles_mixed) {
   CHECK_EQ(s.layout.xp_b, 2);
   CHECK_EQ(s.layout.n_roles, 4);
   CHECK_EQ(s.layout.xp_slot, 3);
+  // the rows of the XP pair come first (A, then B), then those of C
+  CHECK(s.layout.row_of_sample == std::vector<int>({0, 1, 2, 3}));
+  CHECK(s.layout.row_group == std::vector<int>({1, 1, 2, 0}));
+  CHECK(s.layout.pops[0].rows == std::vector<int>({3}));
+  CHECK(s.layout.pops[1].rows == std::vector<int>({0, 1}));
   ChromData cd;
   CHECK(s.reader->next_chromosome(cd));
   CHECK_EQ(cd.n_sites(), 3u);
@@ -792,10 +815,13 @@ static void check_chrom_equal(const ChromData& a, const ChromData& b) {
   CHECK(a.core == b.core);
   CHECK(a.col == b.col);
   CHECK(a.gpos == b.gpos);
+  CHECK_EQ(a.words_per_col, b.words_per_col);
   CHECK_EQ(a.geno.size(), b.geno.size());
   for (size_t i = 0; i < a.geno.size(); i++) {
     CHECK_EQ(int(a.geno.data()[i]), int(b.geno.data()[i]));
   }
+  CHECK(a.missing_index == b.missing_index);
+  CHECK(a.missing == b.missing);
 }
 
 static void check_stats_equal(const ReadStats& a, const ReadStats& b) {
@@ -887,6 +913,86 @@ TEST(reader_multithreaded_bgzf_and_parity) {
           check_chrom_equal(*ref_cds[c], *cds[c]);
         }
         check_stats_equal(ref_rs, rs);
+      }
+    }
+  }
+}
+
+// The packed genotypes: every genotype of every stored site, read back
+// from the packed columns (with the rows numbered by population), and the
+// missing masks of the sites used by one population while the other, which
+// does not use them, has missing genotypes; with batches of one or many
+// threads and small buffers, so that the sites carried from one batch to
+// the next (Pending) carry their masks too.
+TEST(reader_packed_genotypes_and_masks) {
+  std::vector<std::string> samples;
+  for (int j = 0; j < 70; j++) samples.push_back("s" + std::to_string(j));
+  // even samples p1, odd samples p2 (interleaved in the VCF)
+  std::string pops_text;
+  for (int j = 0; j < 70; j++) {
+    pops_text += samples[j] + (j % 2 == 0 ? "\tp1\n" : "\tp2\n");
+  }
+  std::string pops = write_file("packed_pops.txt", pops_text);
+  const std::vector<std::string> gts = {"0|0", "0|1", "1|0", "1|1"};
+  const unsigned char bytes[4] = {G_00, G_01, G_10, G_11};
+  std::string text = vcf_header(samples);
+  // the expected genotype byte of each sample at each site
+  std::vector<std::vector<unsigned char>> expect;
+  for (int i = 0; i < 300; i++) {
+    std::vector<std::string> row(70);
+    std::vector<unsigned char> e(70);
+    for (int j = 0; j < 70; j++) {
+      int g = 0;
+      if (j % 2 == 0) {
+        // p1: polymorphic (used)
+        g = (i * 7 + j * 3 + (i * j) % 5) % 4;
+      } else if (i % 3 == 0 && j % 11 == 1) {
+        // p2: monomorphic (not used), with some missing genotypes
+        g = -1;
+      }
+      row[j] = g < 0 ? ".|." : gts[g];
+      e[j] = g < 0 ? G_MISSING : bytes[g];
+    }
+    text += vcf_row("1", 100 * (i + 1), "r" + std::to_string(i), "A", "T", row);
+    expect.push_back(e);
+  }
+  std::string path = write_bgzf_file("packed.vcf.gz", text, 700);
+  std::unique_ptr<ChromData> first;
+  for (int nt : {1, 4}) {
+    for (size_t bs : {size_t(1) << 23, size_t(900)}) {
+      Setup s;
+      s.opt = ihs_options(path);
+      s.opt.pops_file = pops;
+      s.opt.threads = nt;
+      s.start(bs);
+      std::unique_ptr<ChromData> cd(new ChromData());
+      CHECK(s.reader->next_chromosome(*cd));
+      CHECK_EQ(cd->nrow, 70u);
+      CHECK_EQ(cd->words_per_col, 3u); // 140 bits
+      CHECK_EQ(cd->geno.size(), cd->ncol * 3 * 8);
+      CHECK_EQ(cd->missing_index.size(), cd->ncol);
+      size_t n_masks = 0;
+      for (size_t k = 0; k < cd->n_sites(); k++) {
+        const int c = cd->col[k];
+        if (c < 0) continue;
+        bool any_missing = false;
+        for (int j = 0; j < 70; j++) {
+          const int r = s.layout.row_of_sample[j];
+          CHECK_EQ(int(cd->genotype(c, r)), int(expect[k][j]));
+          any_missing |= expect[k][j] == G_MISSING;
+        }
+        // a mask only where a genotype is missing
+        CHECK_EQ(cd->missing_index[c] >= 0, any_missing);
+        n_masks += any_missing;
+        // the bits beyond the last row are 0
+        CHECK_EQ(cd->geno_col(c)[2] >> 12, 0ULL);
+      }
+      CHECK(n_masks > 50);
+      CHECK_EQ(cd->missing.size(), n_masks * 2);
+      if (first) {
+        check_chrom_equal(*first, *cd);
+      } else {
+        first = std::move(cd);
       }
     }
   }

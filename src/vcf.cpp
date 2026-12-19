@@ -690,14 +690,20 @@ VcfFile::VcfFile(const std::string& path, size_t buffer_size, int n_threads)
   if (!found) {
     throw Error(path + ": no #CHROM header line found (is it a VCF file?)");
   }
-  // chunks of at least 16 records per thread (about 4 characters per
+  // chunks of 2 to 16 records per thread (about 4 characters per
   // genotype), so that the records of a chunk can be decoded in parallel
-  // even with many samples (e.g. 250,000 samples: 1 MB per record), at most
-  // 1 GB
+  // even with many samples, and of about 16 MB at most beyond 2 records per
+  // thread: the text of a chunk, written by the decompression and read by
+  // the decoding, then stays in the last-level cache. (With 16 records per
+  // thread at 250,000 samples, 1 MB per record, chunks of 128 MB made the
+  // reading 3.5x slower on 8 threads: scale_500k, manica01, 2026-12-19.)
   const size_t record_bytes = 4 * samples_.size() + 256;
-  const size_t n_records = 16 * static_cast<size_t>(n_threads > 0 ? n_threads : 1);
+  const size_t n_thr = static_cast<size_t>(n_threads > 0 ? n_threads : 1);
+  const size_t target = static_cast<size_t>(16) << 20;
+  const size_t per_thread = std::max<size_t>(
+    2, std::min<size_t>(16, target / (record_bytes * n_thr)));
   reader_.set_min_chunk_bytes(std::min<size_t>(
-    record_bytes * n_records, static_cast<size_t>(1) << 30));
+    record_bytes * per_thread * n_thr, static_cast<size_t>(1) << 30));
 }
 
 std::string VcfFile::where(const VcfRecord& rec) const {
@@ -1131,6 +1137,78 @@ void count_alleles(const unsigned char* col, const std::vector<GroupRun>& runs,
     out.n_valid[g] = static_cast<double>(v[g]);
     out.n_missing[g] = static_cast<double>(m[g]);
   }
+}
+
+#if defined(__SSE2__)
+// the 32 bits of x moved to the even bits of a word (bit j to bit 2 j)
+static inline uint64_t spread_even(uint32_t x32) {
+  uint64_t x = x32;
+  x = (x | (x << 16)) & 0x0000FFFF0000FFFFULL;
+  x = (x | (x << 8)) & 0x00FF00FF00FF00FFULL;
+  x = (x | (x << 4)) & 0x0F0F0F0F0F0F0F0FULL;
+  x = (x | (x << 2)) & 0x3333333333333333ULL;
+  x = (x | (x << 1)) & 0x5555555555555555ULL;
+  return x;
+}
+#endif
+
+void pack_column(const unsigned char* col, size_t nrow, uint64_t* out) {
+  // the two bits of each genotype byte, the first allele in the lower bit:
+  // G_00 -> 00, G_01 -> 0 then 1, G_11 -> 11, G_MISSING -> 00 (marked in the
+  // missing mask), G_10 -> 1 then 0 (the decoder writes no other byte; the
+  // index is masked so that no byte can read outside the table)
+  static constexpr uint64_t pair[8] = {0, 2, 3, 0, 1, 0, 0, 0};
+  const size_t n_words = packed_words(nrow);
+  size_t w = 0;
+#if defined(__SSE2__)
+  // the words of 32 rows, 16 rows at a time: the first allele is 1 in
+  // G_11 and G_10, the second in G_01 and G_11; their bits (movemask), moved
+  // to the even and the odd bits of the word
+  {
+    const __m128i g01 = _mm_set1_epi8(G_01), g11 = _mm_set1_epi8(G_11),
+                  g10 = _mm_set1_epi8(G_10);
+    for (; 32 * w + 32 <= nrow; w++) {
+      uint32_t first = 0, second = 0;
+      for (int half = 0; half < 2; half++) {
+        const __m128i v = _mm_loadu_si128(
+          reinterpret_cast<const __m128i*>(col + 32 * w + 16 * half));
+        const __m128i is11 = _mm_cmpeq_epi8(v, g11);
+        first |= static_cast<uint32_t>(_mm_movemask_epi8(
+          _mm_or_si128(is11, _mm_cmpeq_epi8(v, g10)))) << (16 * half);
+        second |= static_cast<uint32_t>(_mm_movemask_epi8(
+          _mm_or_si128(is11, _mm_cmpeq_epi8(v, g01)))) << (16 * half);
+      }
+      out[w] = spread_even(first) | (spread_even(second) << 1);
+    }
+  }
+#endif
+  for (; w < n_words; w++) {
+    // the 32 rows of word w
+    const size_t r0 = 32 * w;
+    const size_t n = std::min<size_t>(32, nrow - r0);
+    const unsigned char* c = col + r0;
+    uint64_t bits = 0;
+    for (size_t j = 0; j < n; j++) bits |= pair[c[j] & 7] << (2 * j);
+    out[w] = bits;
+  }
+}
+
+bool missing_mask(const unsigned char* col, size_t nrow, uint64_t* mask) {
+  const size_t n_words = mask_words(nrow);
+  uint64_t any = 0;
+  for (size_t w = 0; w < n_words; w++) {
+    // the 64 rows of word w
+    const size_t r0 = 64 * w;
+    const size_t n = std::min<size_t>(64, nrow - r0);
+    const unsigned char* c = col + r0;
+    uint64_t m = 0;
+    for (size_t j = 0; j < n; j++) {
+      m |= static_cast<uint64_t>(c[j] == G_MISSING) << j;
+    }
+    mask[w] = m;
+    any |= m;
+  }
+  return any != 0;
 }
 
 } // namespace gensel
