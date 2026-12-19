@@ -13,8 +13,9 @@ give the kernel (`src/ehh_core.*` of tidygensel, shared through the submodule
 aim is 4x less memory for the genotype matrix, and less time: the kernel can
 then skip its byte decoding and its own repacking of the alleles.
 
-Status (2026-12-18, late): done, local, not pushed. tidygensel
-`perf/packed-input` (worktree `~/git/tidygensel_packed`; `ad08a1f` packed
+Status (2026-12-19): merged (tidygensel#55 and #56, gensel#16; gensel dev
+`44b184d`, submodule on tidygensel dev `d21bffe`). tidygensel
+`perf/packed-input` (`ad08a1f` packed
 input, `578dd1d` merge of dev 3fd9688, `5640ef1` and `d164e9b` tests,
 `6c2f13b` NEWS and 0.1.2.9006) gives the kernel the packed input; gensel
 `feat/packed-genotypes` scans with it (`32c1b93`, submodule at `6c2f13b`;

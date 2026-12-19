@@ -3,6 +3,15 @@
 Newest entry first. Never rewrite old entries: add a correction as a new
 entry.
 
+## 2026-12-19 (laptopX1gen14): merged
+
+- The tidygensel session merged, with Andrea's go-ahead: tidygensel#55
+  (after #54, so re-bumped to 0.1.2.9007), #56 (0.1.2.9008; fixed for
+  macOS arm64 in aaed225, `update_3_rare_avx2()` had been left outside the
+  AVX2 guard) and gensel#16 (`44b184d`, submodule on `d21bffe`; ctest in
+  Release, ASan and UBSan, and 34 whole-run outputs identical).
+- Worktrees and scratch files removed on both machines.
+
 ## 2026-12-19 (laptopX1gen14): PRs opened
 
 - With Andrea's go-ahead, pushed and opened tidygensel#55
