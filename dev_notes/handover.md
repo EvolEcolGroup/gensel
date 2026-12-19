@@ -6,34 +6,32 @@ the topic documents listed in `README.md`.
 
 ## Branches
 
-Nothing of this job is pushed: Andrea's brief said not to push, open PRs
-or merge without her go-ahead.
+All three branches are pushed, with PRs open (Andrea's go-ahead, 19
+December 2026); none is merged.
 
 | repository | branch | purpose | base | pushed |
 |---|---|---|---|---|
-| gensel | `feat/packed-genotypes` | packed genotypes: rows by population, packed reader, scan on the kernel's packed input, SSE2 `pack_column()`, dev_notes | `dev` `86c13fa` | no |
-| tidygensel (worktree `~/git/tidygensel_packed`) | `perf/packed-input` | the kernel's packed input (`PackedGenotypeMatrix`), tests, NEWS, 0.1.2.9006 | `dev` `3fd9688` (merged in) | no |
-| tidygensel (worktree `~/git/tidygensel_rare`) | `perf/rare-update` | AVX2 PBWT update for loci with a rare allele (lead 7), NEWS, 0.1.2.9007 | `perf/packed-input` `6c2f13b` | no |
+| gensel | `feat/packed-genotypes` | packed genotypes: rows by population, packed reader, scan on the kernel's packed input, SSE2 `pack_column()`, dev_notes | `dev` `86c13fa` | yes, gensel#16 |
+| tidygensel (worktree `~/git/tidygensel_packed`) | `perf/packed-input` | the kernel's packed input (`PackedGenotypeMatrix`), tests, NEWS, 0.1.2.9006 | `dev` `3fd9688` (merged in) | yes, tidygensel#55 |
+| tidygensel (worktree `~/git/tidygensel_rare`) | `perf/rare-update` | AVX2 PBWT update for loci with a rare allele (lead 7), NEWS, 0.1.2.9007 | `perf/packed-input` `6c2f13b` | yes, tidygensel#56 (stacked on #55) |
 
-gensel's submodule `external/tidygensel` points at `6c2f13b`, a commit that
-exists only in the local tidygensel repository: push `perf/packed-input`
-before pushing gensel's branch, or the submodule cannot be fetched.
+gensel's submodule `external/tidygensel` points at `6c2f13b`, the tip of
+tidygensel `perf/packed-input`: keep that branch on GitHub until the
+submodule has moved to the merged tidygensel dev.
 
 ## Next tasks
 
-### 1. **P1** [review] Push and open the PRs (Andrea's go-ahead)
+### 1. **P1** [review] Merge tidygensel#55, then #56, then gensel#16
 
-- **Order:** tidygensel `perf/packed-input` into `dev` (PR; version
-  0.1.2.9006, NEWS); then `perf/rare-update` (rebased or merged on the
-  merged dev; 0.1.2.9007); then gensel `feat/packed-genotypes` into `dev`,
-  with the submodule moved to the merged tidygensel dev commit (re-run
-  ctest).
-- **Before:** `git fetch`; merge the newer tidygensel dev into
-  `perf/packed-input` (the tidygensel session's curve-side PRs, e.g.
-  `perf/xp-curves`, may land first: `PairCurve` default values, d4627b4,
-  fix a UBSan report in `CurveCache::at_core()`); re-run the full suite,
-  `save_outputs.R`/`compare_outputs.R` at tolerance 0, and gensel's ctest
-  under ASan and UBSan.
+- **Order:** tidygensel#55 (`perf/packed-input`, 0.1.2.9006) into `dev`;
+  then #56 (`perf/rare-update`, 0.1.2.9007; stacked on #55, so it retargets
+  to `dev` when `perf/packed-input` is deleted, or retarget it by hand);
+  then gensel#16, after a commit that moves its submodule to the merged
+  tidygensel dev (re-run ctest in Release, ASan and UBSan, and the
+  whole-run `cmp` against the branch).
+- **Version:** tidygensel#54 (`perf/xp-curves`) is open and bumps the
+  version too: whichever merges after it needs a re-bump, and a merge of
+  the new dev with the full suite and `compare_outputs.R` at tolerance 0.
 - **Done when:** the three PRs are merged (by Andrea).
 
 ### 2. **P3** [claude] Lead 10: shorter or shared warm-ups

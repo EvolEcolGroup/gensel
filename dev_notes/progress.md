@@ -3,6 +3,14 @@
 Newest entry first. Never rewrite old entries: add a correction as a new
 entry.
 
+## 2026-12-19 (laptopX1gen14): PRs opened
+
+- With Andrea's go-ahead, pushed and opened tidygensel#55
+  (`perf/packed-input`), tidygensel#56 (`perf/rare-update`, stacked on
+  #55) and gensel#16 (`feat/packed-genotypes`). Neither dev had moved since
+  the last checks, so they were not re-run. gensel's submodule stays on
+  `6c2f13b` until #55 and #56 are merged.
+
 ## 2026-12-19 night (laptopX1gen14, manica01): timings, speed leads 7, 5, 10
 
 - manica01, gensel bytes against packed (6 alternated rounds, 1 and 8
