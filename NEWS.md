@@ -8,7 +8,7 @@
   to each GitHub release, with their SHA-256 checksums (#19).
 * Continuous integration builds gensel and runs its tests on Linux, macOS
   and Windows (#19).
-* This file lists the changes of each release.
+* `NEWS.md` lists the changes of each release.
 
 # gensel 0.1.3
 
