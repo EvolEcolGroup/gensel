@@ -1,0 +1,327 @@
+# Precompiled binaries: on each push to main (a release), build gensel on
+# Linux, macOS and Windows and attach the archives to the GitHub Release
+# v<version> (the version of project() in CMakeLists.txt), creating the tag
+# and the release if they are missing. Re-running replaces the assets. On a
+# development version (x.y.z.9xxx) without a tag, nothing is built.
+#
+# Run by hand (Actions > Release binaries > Run workflow) to rebuild the
+# binaries of a release; the "tag" input sends them to another release
+# instead (e.g. v0.0.0-citest, to test this workflow; delete it afterwards
+# with gh release delete v0.0.0-citest --cleanup-tag).
+name: Release binaries
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (empty: v<version> from CMakeLists.txt)"
+        required: false
+        default: ""
+      prerelease:
+        description: "Mark a newly created release as a pre-release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # the oldest macOS the binaries run on: 13.3, the first whose libc++ has
+  # std::to_chars() for doubles (used to write the outputs); libomp is built
+  # from LLVM's sources for it
+  LLVM_VERSION: 21.1.8
+  OPENMP_SHA256: 856b023748b41ac7b2c83fd8e9f765ff48a4df2fe6777d2811ef7c7ed8f2f977
+  LLVM_CMAKE_SHA256: 85735f20fd8c81ecb0a09abb0c267018475420e93b65050cc5b7634eab744de9
+  MACOSX_DEPLOYMENT_TARGET: "13.3"
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          version=$(sed -nE 's/^project\(gensel VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)
+          if [ -z "$version" ]; then
+            echo "::error::no version in CMakeLists.txt"; exit 1
+          fi
+          tag="$INPUT_TAG"
+          release=true
+          if [ -z "$tag" ]; then
+            # releases only: x.y.z, not development versions (x.y.z.9xxx);
+            # for these, nothing is built (the run succeeds, the other jobs
+            # are skipped) unless a tag is given
+            if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              tag="v$version"
+            else
+              release=false
+              echo "::notice::$version is not a release version (x.y.z) and no tag was given: nothing to build"
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "gensel $version, release $tag"
+
+  build:
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # fully static binaries (glibc, libstdc++, libgomp, zlib): they run
+          # on any Linux of the same architecture
+          - target: linux-x86_64
+            os: ubuntu-22.04
+            shell: bash
+          - target: linux-arm64
+            os: ubuntu-22.04-arm
+            shell: bash
+          # libomp linked statically; zlib and libc++ are the system's
+          - target: macos-arm64
+            os: macos-latest
+            shell: bash
+          - target: macos-x86_64
+            os: macos-15-intel
+            shell: bash
+          # MSYS2 UCRT64 (GCC), linked statically: no MinGW DLLs needed
+          - target: windows-x86_64
+            os: windows-latest
+            shell: msys2 {0}
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    env:
+      NAME: gensel-${{ needs.version.outputs.version }}-${{ matrix.target }}
+    steps:
+      - name: Keep LF line endings (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install zlib (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y --no-install-recommends zlib1g-dev
+
+      - name: Set up MSYS2 (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          cache: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-libgomp
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-zlib
+            git
+
+      # Apple clang has no OpenMP runtime, and Homebrew's libomp is built for
+      # the runner's macOS only: build a static libomp for
+      # MACOSX_DEPLOYMENT_TARGET (cached)
+      - name: Cache libomp (macOS)
+        if: runner.os == 'macOS'
+        id: libomp-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/libomp
+          key: libomp-${{ env.LLVM_VERSION }}-${{ matrix.target }}-macos${{ env.MACOSX_DEPLOYMENT_TARGET }}
+
+      - name: Build libomp (macOS)
+        if: runner.os == 'macOS' && steps.libomp-cache.outputs.cache-hit != 'true'
+        run: |
+          url=https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM_VERSION
+          mkdir -p "$RUNNER_TEMP/omp" && cd "$RUNNER_TEMP/omp"
+          curl -fsSL -o openmp.tar.xz "$url/openmp-$LLVM_VERSION.src.tar.xz"
+          curl -fsSL -o cmake.tar.xz "$url/cmake-$LLVM_VERSION.src.tar.xz"
+          echo "$OPENMP_SHA256  openmp.tar.xz" | shasum -a 256 -c -
+          echo "$LLVM_CMAKE_SHA256  cmake.tar.xz" | shasum -a 256 -c -
+          tar xf openmp.tar.xz && tar xf cmake.tar.xz
+          mv "cmake-$LLVM_VERSION.src" cmake
+          cmake -S "openmp-$LLVM_VERSION.src" -B build \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/libomp" \
+            -DLIBOMP_ENABLE_SHARED=OFF -DLIBOMP_INSTALL_ALIASES=OFF \
+            -DOPENMP_ENABLE_LIBOMPTARGET=OFF -DLIBOMP_OMPT_SUPPORT=OFF \
+            -DOPENMP_ENABLE_OMPT_TOOLS=OFF
+          cmake --build build --parallel 4
+          cmake --install build
+
+      - name: Configure
+        run: |
+          args=(-DCMAKE_BUILD_TYPE=Release)
+          case "$RUNNER_OS" in
+            Linux)
+              args+=(-DCMAKE_EXE_LINKER_FLAGS=-static) ;;
+            macOS)
+              args+=(-DOpenMP_ROOT="$HOME/libomp") ;;
+            Windows)
+              args+=(-G Ninja -DCMAKE_EXE_LINKER_FLAGS=-static) ;;
+          esac
+          if [ "$RUNNER_OS" != macOS ]; then
+            # static zlib, and the static archives of the OpenMP libraries
+            # (FindOpenMP records the shared ones)
+            args+=(-DZLIB_LIBRARY="$(gcc -print-file-name=libz.a)")
+            cmake -S . -B build "${args[@]}" > /dev/null
+            for lib in $(sed -nE 's/^OpenMP_CXX_LIB_NAMES:STRING=//p' build/CMakeCache.txt | tr ';' ' '); do
+              a=$(gcc -print-file-name=lib$lib.a)
+              if [ -f "$a" ]; then args+=(-DOpenMP_${lib}_LIBRARY="$a"); fi
+            done
+          fi
+          cmake -S . -B build "${args[@]}" 2>&1 | tee configure.log
+          if grep -q "OpenMP not found" configure.log; then
+            echo "::error::OpenMP not found"; exit 1
+          fi
+          grep -E "OpenMP_.*_LIBRARY:|ZLIB_LIBRARY" build/CMakeCache.txt || true
+
+      - name: Build
+        run: cmake --build build --parallel 4
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package
+        run: |
+          exe=gensel; [ "$RUNNER_OS" = Windows ] && exe=gensel.exe
+          mkdir -p "dist/$NAME"
+          cp "build/$exe" README.md LICENSE.md "dist/$NAME/"
+          strip "dist/$NAME/$exe"
+          # (stripping invalidates the ad-hoc signature that macOS arm64
+          # requires: sign again)
+          if [ "$RUNNER_OS" = macOS ]; then codesign -s - -f "dist/$NAME/$exe"; fi
+          case "$RUNNER_OS" in
+            Linux)
+              file "dist/$NAME/$exe"
+              file "dist/$NAME/$exe" | grep -q "statically linked" ;;
+            macOS)
+              # only system libraries, and the oldest macOS supported
+              otool -L "dist/$NAME/$exe"
+              ! otool -L "dist/$NAME/$exe" | tail -n +2 | grep -v -E "^\s+/(usr/lib|System)/"
+              otool -l "dist/$NAME/$exe" | grep -A3 LC_BUILD_VERSION ;;
+            Windows)
+              # only Windows' own DLLs
+              objdump -p "dist/$NAME/$exe" | grep "DLL Name"
+              ! objdump -p "dist/$NAME/$exe" | grep "DLL Name" | grep -i -E "lib|zlib" ;;
+          esac
+          cd dist
+          if [ "$RUNNER_OS" = Windows ]; then
+            powershell -Command "Compress-Archive -Path '$NAME' -DestinationPath '$NAME.zip'"
+          else
+            tar -czf "$NAME.tar.gz" "$NAME"
+          fi
+          ls -la
+
+      # the packaged binary alone: --version and a scan of the example data,
+      # compared with the expected results
+      - name: Smoke test
+        run: |
+          exe=gensel; [ "$RUNNER_OS" = Windows ] && exe=gensel.exe
+          g="dist/$NAME/$exe"
+          d=tests/data
+          "$g" --version
+          "$g" ihs --vcf $d/example.vcf.gz --pops $d/example.pops \
+            --map $d/example.map.gz --all-loci --quiet --threads 2 --out smoke
+          for p in pop1 pop2; do
+            build/tests/compare_tsv $d/expected/$p.ihs.tsv.gz smoke.$p.ihs.tsv
+          done
+
+      - name: Smoke test outside MSYS2 (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $g = "dist\$env:NAME\gensel.exe"
+          & $g --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $g nsl --vcf tests\data\example.vcf.gz --pops tests\data\example.pops --quiet --threads 2 --out smoke_win
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-ChildItem smoke_win*
+
+      - name: Smoke test on Alpine Linux (no glibc)
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w alpine:3 sh -c \
+            "dist/$NAME/gensel --version && dist/$NAME/gensel nsl \
+             --vcf tests/data/example.vcf.gz --pops tests/data/example.pops \
+             --quiet --threads 2 --out smoke_alpine && ls -la smoke_alpine*"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}
+          path: dist/${{ env.NAME }}.*
+          if-no-files-found: error
+
+  release:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: ${{ needs.version.outputs.tag }}
+      PRERELEASE: ${{ inputs.prerelease }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: gensel-*
+          path: assets
+          merge-multiple: true
+
+      - name: Checksums
+        run: |
+          cd assets
+          sha256sum gensel-* > "gensel-$VERSION-SHA256SUMS.txt"
+          cat "gensel-$VERSION-SHA256SUMS.txt"
+
+      - name: Create the release if missing
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "Release $TAG exists: its assets will be replaced"
+            exit 0
+          fi
+          flags=()
+          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+          cat > notes.md <<EOF
+          gensel $VERSION. Precompiled binaries for Linux (x86-64 and arm64,
+          static), macOS (Apple Silicon and Intel, macOS 13.3 or later) and
+          Windows (x86-64), built from commit $GITHUB_SHA; installation
+          instructions are in the README.
+          EOF
+          sed -i 's/^ *//' notes.md
+          gh release create "$TAG" --target "$GITHUB_SHA" \
+            --title "gensel $VERSION" --notes-file notes.md "${flags[@]}"
+
+      # replace the assets of the same names, then remove any others (e.g.
+      # of another version sent to the same tag by hand)
+      - name: Upload the binaries
+        run: |
+          gh release upload "$TAG" assets/* --clobber
+          gh release view "$TAG" --json assets --jq '.assets[].name' |
+            while read -r a; do
+              if [ ! -e "assets/$a" ]; then
+                echo "removing $a"
+                gh release delete-asset "$TAG" "$a" --yes
+              fi
+            done

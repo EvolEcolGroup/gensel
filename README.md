@@ -35,6 +35,36 @@ version of tidygensel that made the expected results.
 
 ## Installation
 
+### Precompiled binaries
+
+Each [release](https://github.com/EvolEcolGroup/gensel/releases/latest)
+has ready-to-run binaries, built and tested by GitHub Actions:
+
+| file | system |
+|------|--------|
+| `gensel-<version>-linux-x86_64.tar.gz` | Linux, x86-64 (static: any distribution) |
+| `gensel-<version>-linux-arm64.tar.gz` | Linux, 64-bit ARM (static) |
+| `gensel-<version>-macos-arm64.tar.gz` | macOS 13.3 or later, Apple Silicon |
+| `gensel-<version>-macos-x86_64.tar.gz` | macOS 13.3 or later, Intel |
+| `gensel-<version>-windows-x86_64.zip` | Windows 10 or later, x86-64 |
+
+Unpack the archive and put `gensel` (`gensel.exe` on Windows) somewhere on
+your `PATH`, e.g.:
+
+```sh
+tar -xzf gensel-0.1.3-linux-x86_64.tar.gz
+cp gensel-0.1.3-linux-x86_64/gensel ~/.local/bin/
+gensel --version
+```
+
+All of them run on several threads (OpenMP). On macOS, a file downloaded
+with a web browser is blocked until it is cleared:
+`xattr -d com.apple.quarantine gensel` (not needed for files downloaded
+with `curl`). `gensel-<version>-SHA256SUMS.txt` has the checksums of the
+archives.
+
+### From source
+
 `gensel` needs a C and C++17 compiler, CMake (3.17 or later), zlib and,
 optionally, OpenMP (for `--threads`). libdeflate 1.27, which decompresses
 bgzipped files several times as fast as zlib, is included as a git
@@ -55,6 +85,12 @@ If the repository was cloned without `--recurse-submodules`, run
 compiled from `external/tidygensel/src/ehh_core.cpp` and `ehh_results.cpp`
 (without `external/libdeflate`, gensel uses the system's libdeflate if it
 finds it, else zlib; the first line of the log says which).
+
+On macOS, Apple's compiler has no OpenMP: install Homebrew's libomp
+(`brew install libomp`) and add
+`-DOpenMP_ROOT=$(brew --prefix libomp)` to `cmake -S . -B build`. On
+Windows, build in the UCRT64 shell of [MSYS2](https://www.msys2.org)
+(`pacman -S mingw-w64-ucrt-x86_64-{gcc,libgomp,cmake,ninja,zlib} git`).
 
 Useful options of `cmake -S . -B build`:
 
