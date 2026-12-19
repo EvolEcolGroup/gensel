@@ -17,7 +17,8 @@ set_tests_properties(cli_no_statistic cli_bad_option PROPERTIES WILL_FAIL TRUE)
 
 # regression tests: gensel on tidygensel's example data (tests/data) against
 # the results of tidygensel (tests/data/expected, made by
-# tests/data/make_expected.R)
+# tests/data/make_expected.R); optional argument: the number of runs (2: the
+# second run replaces the outputs of the first)
 add_executable(compare_tsv compare_tsv.cpp)
 target_link_libraries(compare_tsv PRIVATE gensel_lib)
 set(D "${CMAKE_CURRENT_SOURCE_DIR}/data")
@@ -28,7 +29,7 @@ function(regression_test name args outputs expected)
            COMMAND "${CMAKE_COMMAND}" -DGENSEL=$<TARGET_FILE:gensel>
                    -DCOMPARE=$<TARGET_FILE:compare_tsv>
                    "-DARGS=${args}" "-DOUTPUTS=${outputs}"
-                   "-DEXPECTED=${expected}"
+                   "-DEXPECTED=${expected}" "-DRUNS=${ARGV4}"
                    -P "${CMAKE_CURRENT_SOURCE_DIR}/run_regression.cmake")
 endfunction()
 set(IN "--vcf|${D}/example.vcf.gz|--pops|${D}/example.pops|--all-loci|--quiet")
@@ -44,6 +45,10 @@ regression_test(regression_nsl_unphased
   "nsl|${IN}|--unphased|--threads|2|--out|${W}/r"
   "${W}/r.pop1.nsl.tsv|${W}/r.pop2.nsl.tsv"
   "${D}/expected/pop1.nsl_unphased.tsv.gz|${D}/expected/pop2.nsl_unphased.tsv.gz")
+regression_test(regression_overwrite
+  "nsl|${IN}|--unphased|--out|${W}/again"
+  "${W}/again.pop1.nsl.tsv|${W}/again.pop2.nsl.tsv"
+  "${D}/expected/pop1.nsl_unphased.tsv.gz|${D}/expected/pop2.nsl_unphased.tsv.gz" 2)
 regression_test(regression_ihh12
   "ihh12|${IN}|--map|${D}/example.map.gz|--out|${W}/r"
   "${W}/r.pop1.ihh12.tsv|${W}/r.pop2.ihh12.tsv"

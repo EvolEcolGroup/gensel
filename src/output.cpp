@@ -6,6 +6,15 @@
 #include <memory>
 
 #include <unistd.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 #include "ehh_results.h"
 #include "util.h"
@@ -118,7 +127,14 @@ void ResultWriter::finish(bool by_freq, int n_bins, int min_n) {
 
 void ResultWriter::commit() {
   if (!finished_) throw Error("internal error: " + path_ + " not finished");
-  if (std::rename(part_path_.c_str(), path_.c_str()) != 0) {
+#ifdef _WIN32
+  // (std::rename() does not replace an existing file on Windows)
+  const bool ok = MoveFileExA(part_path_.c_str(), path_.c_str(),
+                              MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+  const bool ok = std::rename(part_path_.c_str(), path_.c_str()) == 0;
+#endif
+  if (!ok) {
     throw Error("cannot rename " + part_path_ + " to " + path_);
   }
   committed_ = true;
