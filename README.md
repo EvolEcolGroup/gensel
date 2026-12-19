@@ -5,6 +5,24 @@
 haplotypes and for unphased genotypes (multilocus genotypes, as in selscan
 2.0).
 
+## Download
+
+Ready-to-run programs of the latest release, **gensel 0.1.4** (no
+compilation needed):
+
+| system | download |
+|--------|----------|
+| Linux, x86-64 (any distribution) | [gensel-0.1.4-linux-x86_64.tar.gz](https://github.com/EvolEcolGroup/gensel/releases/download/v0.1.4/gensel-0.1.4-linux-x86_64.tar.gz) |
+| Linux, 64-bit ARM | [gensel-0.1.4-linux-arm64.tar.gz](https://github.com/EvolEcolGroup/gensel/releases/download/v0.1.4/gensel-0.1.4-linux-arm64.tar.gz) |
+| macOS 13.3 or later, Apple Silicon | [gensel-0.1.4-macos-arm64.tar.gz](https://github.com/EvolEcolGroup/gensel/releases/download/v0.1.4/gensel-0.1.4-macos-arm64.tar.gz) |
+| macOS 13.3 or later, Intel | [gensel-0.1.4-macos-x86_64.tar.gz](https://github.com/EvolEcolGroup/gensel/releases/download/v0.1.4/gensel-0.1.4-macos-x86_64.tar.gz) |
+| Windows 10 or later, x86-64 | [gensel-0.1.4-windows-x86_64.zip](https://github.com/EvolEcolGroup/gensel/releases/download/v0.1.4/gensel-0.1.4-windows-x86_64.zip) |
+
+Checksums, release notes and earlier versions are on the
+[releases page](https://github.com/EvolEcolGroup/gensel/releases); how to
+install the program, or build it from source, is in
+[Installation](#installation).
+
 The statistics follow the definitions and conventions of
 [selscan](https://github.com/szpiech/selscan) (Szpiech & Hernandez 2014;
 Szpiech 2024; Rahman, Smith & Szpiech 2026), but are computed differently:
@@ -52,8 +70,8 @@ Unpack the archive and put `gensel` (`gensel.exe` on Windows) somewhere on
 your `PATH`, e.g.:
 
 ```sh
-tar -xzf gensel-0.1.3-linux-x86_64.tar.gz
-cp gensel-0.1.3-linux-x86_64/gensel ~/.local/bin/
+tar -xzf gensel-0.1.4-linux-x86_64.tar.gz
+cp gensel-0.1.4-linux-x86_64/gensel ~/.local/bin/
 gensel --version
 ```
 
